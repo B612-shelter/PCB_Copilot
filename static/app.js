@@ -1713,6 +1713,63 @@
     renderBalance();
   }
 
+  function skillDocBlockHtml() {
+    const jlc = S.jlc || {};
+    const skill = jlc.easyeda_skill || {};
+    const installed = !!skill.installed;
+    const docs = skill.docs || {};
+    const node = skill.node || {};
+    const bridge = skill.bridge || {};
+    const running = !!bridge.running;
+    const busy = !!S.ui.skillBusy;
+    const bridgeBadge = !installed
+      ? '<span class="badge amber">未加载</span>'
+      : (running
+        ? (bridge.eda_connected ? '<span class="badge teal">EDA 已连接</span>' : '<span class="badge green">Bridge 运行中</span>')
+        : '<span class="badge gray">Bridge 未启动</span>');
+    const bridgeLine = running
+      ? `运行中 · 端口 <span class="mono">${esc(bridge.port ?? '—')}</span>${bridge.pid ? ` · PID <span class="mono">${esc(bridge.pid)}</span>` : ''}${bridge.external ? ' · 外部进程' : ''}`
+      : (node.available && skill.deps_ready ? '未启动 · 需要时可在下方启动，供 EDA 扩展接入' : '未启动 · 缺少 Node.js 或 ws 依赖');
+    const noticeHtml = !installed
+      ? `<div class="skill-doc-warn">未找到 <span class="mono">skills/easyeda-api/SKILL.md</span>，请确认技能目录完整。</div>`
+      : (running && !bridge.eda_connected
+        ? `<div class="skill-doc-warn info">等待 EDA 扩展注册：请在嘉立创 EDA 中启用 <a href="https://ext.lceda.cn/item/oshwhub/run-api-gateway" target="_blank" rel="noopener">run-api-gateway.eext</a>。</div>`
+        : '');
+    return `<div class="side-block">
+      <div class="side-head">
+        <span class="side-title">API 文档约束</span>
+        <button class="side-action" type="button" data-action="skill-ask">${icon('sparkles')}问 AI</button>
+      </div>
+      <div class="skill-doc-card">
+        <div class="skill-doc-top">
+          <span class="skill-doc-name">EasyEDA API Skill <span class="mono">v${esc(skill.version || '—')}</span></span>
+          ${bridgeBadge}
+        </div>
+        <div class="skill-doc-stats">
+          <span><b>${docs.total ?? 0}</b> 篇文档</span>
+          <span>API 类 ${docs.classes ?? 0}</span>
+          <span>枚举 ${docs.enums ?? 0}</span>
+          <span>接口 ${docs.interfaces ?? 0}</span>
+          <span>指南 ${docs.guides ?? 0}</span>
+        </div>
+        <div class="skill-doc-rules">
+          <div class="skill-doc-rule"><b>命名</b><span>中文统一「嘉立创EDA」，英文统一「EasyEDA」</span></div>
+          <div class="skill-doc-rule"><b>检索</b><span>AI 用 <code>easyeda_skill</code> 按需查文档；只读，不直接改板</span></div>
+          <div class="skill-doc-rule"><b>执行</b><span>Bridge 内代码必须 <code>return</code> 结果、<code>await</code> 异步调用，禁用 Node.js API</span></div>
+          <div class="skill-doc-rule"><b>改板</b><span>先生成待确认变更，经你确认后才受控写入</span></div>
+        </div>
+        <div class="skill-doc-bridge">Bridge：${bridgeLine}</div>
+        ${noticeHtml}
+        <div class="skill-doc-actions">
+          ${running
+            ? `<button class="btn ghost sm" type="button" data-action="skill-stop" ${(busy || bridge.external) ? 'disabled' : ''}>${icon('stop')}${busy ? '停止中…' : (bridge.external ? '由外部进程运行' : '停止 Bridge')}</button>`
+            : `<button class="btn primary sm" type="button" data-action="skill-start" ${(busy || !installed || !node.available || !skill.deps_ready) ? 'disabled' : ''}>${icon('play')}${busy ? '启动中…' : '启动 Bridge'}</button>`}
+          ${skill.last_error ? `<span class="skill-doc-err">${esc(skill.last_error)}</span>` : ''}
+        </div>
+      </div>
+    </div>`;
+  }
+
   function renderBoardSide() {
     const el = $('#boardSide');
     if (!el) return;
@@ -1755,6 +1812,7 @@
         </div>
         <div id="balanceCard">${balanceCardHtml()}</div>
       </div>
+      ${skillDocBlockHtml()}
       <div class="side-block">
         <div class="side-head"><span class="side-title">图层与标记</span><button class="side-action" type="button" data-action="layers-all-on">${icon('eye')}全部显示</button></div>
         <div class="layer-list">${layersHtml}</div>
@@ -2186,26 +2244,6 @@
     const mcpRunning = !!mcp.running;
     const writesOn = jlc.allow_ai_writes !== false;
     const mcpToolsHtml = (mcp.tools || []).map((t) => `<span class="mcp-tool-chip mono" title="${esc(t.description || '')}">${esc(t.name || '')}</span>`).join('');
-    const skill = jlc.easyeda_skill || {};
-    const skillInstalled = !!skill.installed;
-    const skillDocs = skill.docs || {};
-    const skillNode = skill.node || {};
-    const skillBridge = skill.bridge || {};
-    const skillRunning = !!skillBridge.running;
-    const skillBusy = !!S.ui.skillBusy;
-    const skillBadge = skillInstalled
-      ? (skillRunning
-        ? (skillBridge.eda_connected ? '<span class="badge teal">Bridge 运行中 · EDA 已连接</span>' : '<span class="badge green">Bridge 运行中</span>')
-        : '<span class="badge green">已加载</span>')
-      : '<span class="badge amber">未安装</span>';
-    const skillDocsChips = skillInstalled
-      ? `<span class="mcp-tool-chip mono">API 类 ${skillDocs.classes ?? 0}</span><span class="mcp-tool-chip mono">枚举 ${skillDocs.enums ?? 0}</span><span class="mcp-tool-chip mono">接口 ${skillDocs.interfaces ?? 0}</span><span class="mcp-tool-chip mono">类型别名 ${skillDocs.types ?? 0}</span><span class="mcp-tool-chip mono">开发指南 ${skillDocs.guides ?? 0}</span><span class="mcp-tool-chip mono">文档总计 ${skillDocs.total ?? 0}</span>`
-      : '';
-        const skillNotice = !skillInstalled
-      ? `<div class="notice warn" style="margin-top:10px">${icon('alert')}<span>未找到 <span class="mono">skills/easyeda-api/SKILL.md</span>，请确认技能目录完整。</span></div>`
-      : (skillRunning && !skillBridge.eda_connected
-        ? `<div class="notice info" style="margin-top:10px">${icon('info')}<span>Bridge 已启动，正在等待嘉立创 EDA 扩展注册。请在嘉立创 EDA 专业版中安装并启用 <span class="mono">run-api-gateway.eext</span>（<a href="https://ext.lceda.cn/item/oshwhub/run-api-gateway" target="_blank" rel="noopener" style="color:#9cc2ff">下载扩展</a>），扩展加载后会自动连上 Bridge。</span></div>`
-        : '');
     const recentChanges = (S.ui.changes.order || []).map((id) => S.ui.changes.byId[id]).filter(Boolean).slice(0, 12);
     const changesHtml = recentChanges.length
       ? recentChanges.map((c) => changeCardHtml(c.id, { compact: true })).join('')
@@ -2245,7 +2283,7 @@
         <div>
           <div class="eyebrow">Connections</div>
           <h1 class="page-title">连接中心</h1>
-          <p class="page-sub">统一入口管理嘉立创 EDA 的 CLI 桥接、MCP 通道与 EasyEDA API Skill；旁边是兼容 OpenAI 的 AI 接口。两边接通后，副驾就能真正“看见板图、动手定位”，并在你确认后受控修改板图。</p>
+          <p class="page-sub">嘉立创 EDA 的 CLI 与 MCP 是同一套本地连接，统一在这里管理；旁边是兼容 OpenAI 的 AI 接口。EasyEDA API Skill 的文档规模与使用约束已放到板图工作区侧栏，方便边看板图边查。</p>
         </div>
         <div class="page-actions">
           <button class="btn ghost" type="button" data-action="refresh-jlc">${icon('refresh')}刷新状态</button>
@@ -2253,37 +2291,49 @@
         </div>
       </div>
 
-<!-- 嘉立创 EDA 统一连接卡片：CLI 桥接 + MCP 通道 + EasyEDA API Skill -->
+<!-- 嘉立创 EDA 统一连接卡片：CLI + MCP 是同一套连接 -->
       <div class="card connect-card jlc-unified-card">
         <div class="cc-head">
           <div class="cc-ico jlc">${icon('plug')}</div>
           <div class="cc-head-main">
             <div class="cc-kicker">CONNECTOR 01 · JLCEDA</div>
             <div class="cc-title">嘉立创 EDA 专业版 ${jlcBadge}</div>
-            <div class="cc-desc">一个入口管理嘉立创连接的全部通道：CLI 桥接负责工程快照、定位与截图，MCP 通道负责 API 文档与受控写入，EasyEDA API Skill 提供官方 API 参考与扩展 Bridge；修改板图始终要经你确认。</div>
+            <div class="cc-desc">同一条嘉立创连接：CLI 负责读取工程快照、挂接会话、定位与截图；MCP 是同一个 <span class="mono">lceda-pro</span> 程序的 <span class="mono">--mcp http</span> 模式，供 AI 查询 API 文档、调用只读命令与受控写入，不再拆成两条通道。EasyEDA API 文档与约束已放到板图工作区侧栏。</div>
           </div>
         </div>
 
         <div class="jlc-unified-grid">
-          <!-- 左栏：基础连接、会话、工程、原图 -->
+          <!-- 左栏：连接状态、操作与 MCP 工具 -->
           <div class="jlc-col">
-            <div class="cc-section-label">基础连接 <span>本地 CLI 桥接</span></div>
+            <div class="cc-section-label">嘉立创连接 <span>CLI + MCP 同一套连接</span></div>
             <div class="kv-table">
               <div class="kv-row"><span class="kv-label">安装状态</span><span class="kv-val">${installed ? `已检测到 · <span class="mono">v${esc(jlc.version || '—')}</span>` : '未找到 lceda-pro.exe'}</span></div>
               <div class="kv-row"><span class="kv-label">可执行文件</span><span class="kv-val mono">${esc(jlc.exe_path || '—')}</span></div>
               <div class="kv-row"><span class="kv-label">当前会话</span><span class="kv-val">${connected && att ? esc(att.title || '已连接') : '未连接'}</span></div>
               <div class="kv-row"><span class="kv-label">运行中会话</span><span class="kv-val">${sess.length} 个${connected ? '（已挂接）' : ''}</span></div>
               <div class="kv-row"><span class="kv-label">工作台板图</span><span class="kv-val">${snap.source === 'demo' ? '合成演示板（内置）' : `${esc(snap.board || '—')} · ${stats.components ?? 0} 器件${getState().stale ? ' · 缓存' : ' · 已同步'}`}</span></div>
+              <div class="kv-row"><span class="kv-label">MCP 模式</span><span class="kv-val">${mcpRunning ? `<span class="badge teal">运行中</span> <span class="mono">PID ${esc(mcp.pid ?? '—')} · 端口 ${esc(mcp.port ?? '—')}</span> · ${esc(mcp.tool_count ?? (mcp.tools || []).length)} 个工具` : (mcp.installed ? '<span class="badge gray">未启动</span> 首次调用时自动启动' : '<span class="badge amber">未检测到嘉立创</span>')}</span></div>
+              <div class="kv-row"><span class="kv-label">受控写入</span><span class="kv-val">${writesOn ? '<span class="badge green">已开启</span> AI 可生成待确认变更（move / set_value / set_designator）' : '<span class="badge gray">已关闭</span> AI 只能分析，不能提议修改板图'}</span></div>
             </div>
 
             <div class="cc-actions">
               <button class="btn primary ${syncing ? 'loading' : ''}" type="button" data-action="sync-board" ${syncing ? 'disabled' : ''}>${icon('refresh')}${syncLabel}</button>
               <button class="btn ghost" type="button" data-action="jlc-launch">${icon('play')}启动嘉立创 EDA</button>
-              <button class="btn ghost" type="button" data-action="open-projects">${icon('folder')}打开工程…</button>
+              ${mcpRunning
+                ? `<button class="btn ghost" type="button" data-action="mcp-stop" ${S.ui.mcpBusy ? 'disabled' : ''}>${icon('stop')}${S.ui.mcpBusy ? '停止中…' : '停止 MCP 模式'}</button>`
+                : `<button class="btn ghost" type="button" data-action="mcp-start" ${(S.ui.mcpBusy || !installed) ? 'disabled' : ''}>${icon('cpu')}${S.ui.mcpBusy ? '启动中…' : '启动 MCP 模式'}</button>`}
+              <button class="btn ghost" type="button" data-action="open-settings-jlc">${icon('settings')}写入开关</button>
             </div>
             ${jlc.error ? `<div class="notice warn" style="margin-top:10px">${icon('alert')}<span>嘉立创 CLI 返回：${esc(jlc.error)}</span></div>` : ''}
             ${!installed ? `<div class="notice warn" style="margin-top:10px">${icon('alert')}<span>没有在配置的路径找到嘉立创 EDA 专业版。请确认已安装，并在右上角“设置 → 嘉立创 EDA”中填写正确的 lceda-pro.exe 路径。</span></div>` : ''}
+            ${mcp.last_error ? `<div class="notice warn" style="margin-top:10px">${icon('alert')}<span>${esc(mcp.last_error)}</span></div>` : ''}
 
+            <div class="cc-section-label">MCP 工具 <span>${mcpRunning ? `${esc(mcp.protocol || 'JSON-RPC 2.0')} · ${esc((mcp.server && mcp.server.name) || 'lceda-pro')} ${esc((mcp.server && mcp.server.version) || '')}` : 'JSON-RPC 2.0 · Streamable HTTP'}</span></div>
+            <div class="channel-tools">${mcpToolsHtml || `<span class="hint">${mcpRunning ? 'MCP 已启动，等待返回工具清单。' : 'MCP 未启动；首次调用 AI 工具时会自动启动，也可以点上方「启动 MCP 模式」。'}</span>`}</div>
+          </div>
+
+          <!-- 右栏：会话、本地工程与原图 -->
+          <div class="jlc-col">
             <div class="cc-section-label">运行中的会话 <span>${sess.length} 个</span></div>
             <div class="session-list">${sessionRows}</div>
 
@@ -2292,79 +2342,6 @@
 
             <div class="cc-section-label">嘉立创原图 <span>${snap.capture_url && snap.source !== 'demo' ? '最近一次截取' : '同步后自动生成'}</span></div>
             ${previewHtml}
-          </div>
-
-          <!-- 右栏：统一通道（CLI / MCP / Skill） -->
-          <div class="jlc-col">
-            <div class="cc-section-label">连接通道 <span>一个入口 · 三种能力</span></div>
-            <div class="channel-list">
-              <!-- CLI 桥接 -->
-              <div class="channel-row">
-                <div class="channel-head">
-                  <div class="channel-ico jlc">${icon('plug')}</div>
-                  <div class="channel-main">
-                    <div class="channel-title">CLI 桥接 ${cliBadge}</div>
-                    <div class="channel-desc">读取当前工程快照，支持会话挂接、点选定位、网络高亮与截图。</div>
-                    <div class="channel-meta">
-                      <span class="channel-chip">${installed ? `lceda-pro v${esc(jlc.version || '—')}` : '未检测到 lceda-pro.exe'}</span>
-                      <span class="channel-chip">${sess.length} 个运行中会话</span>
-                      <span class="channel-chip">${connected && att ? `当前工程：${esc(att.title || '已连接')}` : '尚未连接工程'}</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <!-- MCP 通道 -->
-              <div class="channel-row">
-                <div class="channel-head">
-                  <div class="channel-ico mcp">${icon('cpu')}</div>
-                  <div class="channel-main">
-                    <div class="channel-title">MCP 通道 ${mcpBadge}</div>
-                    <div class="channel-desc">托管本地 <span class="mono">lceda-pro --mcp http</span>（仅 127.0.0.1，随机令牌鉴权）。AI 通过它查询 API 文档、调用只读命令；改板必须经下方「最近变更」确认。</div>
-                    <div class="channel-meta">
-                      ${mcpRunning
-                        ? `<span class="channel-chip">PID <span class="mono">${esc(mcp.pid ?? '—')}</span></span><span class="channel-chip">端口 <span class="mono">${esc(mcp.port ?? '—')}</span></span><span class="channel-chip">${esc(mcp.tool_count ?? (mcp.tools || []).length)} 个工具</span><span class="channel-chip mono">${esc(mcp.protocol || 'MCP')}</span>`
-                        : `<span class="channel-chip">${mcp.installed ? '未启动 · 首次调用时自动启动' : '未检测到 lceda-pro.exe'}</span>`}
-                      <span class="channel-chip">受控写入：${writesOn ? '已开启' : '已关闭'}</span>
-                    </div>
-                    ${mcp.last_error ? `<div class="notice warn" style="margin-top:8px">${icon('alert')}<span>${esc(mcp.last_error)}</span></div>` : ''}
-                    <div class="channel-tools">${mcpToolsHtml || `<span class="hint">${mcpRunning ? 'MCP 已启动，等待返回工具清单。' : '启动 MCP 通道后显示工具清单（通常为 lceda-pro.help / discover / call）。'}</span>`}</div>
-                    <div class="channel-actions">
-                      ${mcpRunning
-                        ? `<button class="btn ghost sm" type="button" data-action="mcp-stop" ${S.ui.mcpBusy ? 'disabled' : ''}>${icon('stop')}${S.ui.mcpBusy ? '停止中…' : '停止 MCP 通道'}</button>`
-                        : `<button class="btn primary sm" type="button" data-action="mcp-start" ${(S.ui.mcpBusy || !installed) ? 'disabled' : ''}>${icon('play')}${S.ui.mcpBusy ? '启动中…' : '启动 MCP 通道'}</button>`}
-                      <button class="btn ghost sm" type="button" data-action="open-settings-jlc">${icon('settings')}写入开关</button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <!-- EasyEDA API Skill -->
-              <div class="channel-row skill-channel">
-                <div class="channel-head">
-                  <div class="channel-ico skill">${icon('command')}</div>
-                  <div class="channel-main">
-                    <div class="channel-title">EasyEDA API Skill ${skillBadge}</div>
-                    <div class="channel-desc">内置嘉立创官方 EasyEDA API Skill（<span class="mono">skills/easyeda-api</span>，v${esc(skill.version || '—')}，${esc(skill.license || 'MIT')}）：AI 用 <span class="mono">easyeda_skill</span> 检索 ${skillDocs.total ?? 0} 篇 API 文档；Bridge 对接嘉立创 EDA 的 <span class="mono">run-api-gateway</span> 扩展。</div>
-                    <div class="channel-meta">
-                      <span class="channel-chip">Bridge：${skillRunning ? `运行中 · 端口 <span class="mono">${esc(skillBridge.port ?? '—')}</span>${skillBridge.pid ? ` · PID <span class="mono">${esc(skillBridge.pid)}</span>` : ''}${skillBridge.external ? ' · 外部进程' : ''}` : '未启动'}</span>
-                      <span class="channel-chip">EDA 扩展：${skillRunning ? (skillBridge.eda_connected ? '已连接' : '等待连接') : '—'}</span>
-                      <span class="channel-chip">Node.js：${skillNode.available ? esc(skillNode.version || '可用') : '未检测到'}</span>
-                      <span class="channel-chip">ws：${skill.deps_ready ? '已就绪' : '缺失'}</span>
-                    </div>
-                    ${skill.last_error ? `<div class="notice warn" style="margin-top:8px">${icon('alert')}<span>${esc(skill.last_error)}</span></div>` : ''}
-                    ${skillNotice}
-                    <div class="channel-tools">${skillDocsChips || '<span class="hint">技能尚未加载。</span>'}</div>
-                    <div class="channel-actions">
-                      ${skillRunning
-                        ? `<button class="btn ghost sm" type="button" data-action="skill-stop" ${(skillBusy || skillBridge.external) ? 'disabled' : ''}>${icon('stop')}${skillBusy ? '停止中…' : (skillBridge.external ? '由外部进程运行' : '停止 Bridge')}</button>`
-                        : `<button class="btn primary sm" type="button" data-action="skill-start" ${(skillBusy || !skillInstalled || !skillNode.available || !skill.deps_ready) ? 'disabled' : ''}>${icon('play')}${skillBusy ? '启动中…' : '启动 Bridge'}</button>`}
-                      <button class="btn ghost sm" type="button" data-action="skill-ask">${icon('sparkles')}让 AI 试用这个技能</button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
           </div>
         </div>
       </div>
@@ -3079,6 +3056,7 @@
     if (S.ui.skillBusy) return;
     S.ui.skillBusy = true;
     if (S.view === 'connect') renderConnect();
+    if (S.view === 'board') renderBoardSide();
     try {
       const res = await apiPost(start ? '/api/skills/easyeda/start' : '/api/skills/easyeda/stop', {});
       if (res.skill) S.jlc = { ...S.jlc, easyeda_skill: res.skill };
@@ -3097,6 +3075,7 @@
     } finally {
       S.ui.skillBusy = false;
       if (S.view === 'connect') renderConnect();
+      if (S.view === 'board') renderBoardSide();
       refreshJlc().catch(() => {});
     }
   }
@@ -3204,6 +3183,7 @@
         if (!rest.recent_projects) S.jlc.recent_projects = S.jlc.recent_projects || [];
         updateTopbar();
         if (S.view === 'connect') renderConnect();
+        if (S.view === 'board') renderBoardSide();
         renderOverview();
         if (toastOnDone) toast('已重新检测嘉立创连接状态', 'info', 2400);
         return true;

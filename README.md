@@ -10,7 +10,7 @@
 
 *总览界面：内置合成演示板 LumenDrive-M1，离线演示状态。*
 
-**版本**：v0.3.4（连接中心把嘉立创 CLI 桥接、MCP 通道与 EasyEDA API Skill 三个入口合并为一个统一连接卡片） · **平台**：Windows 10/11 · **依赖**：Python 3.10+（标准库即可运行；导入/导出 `.xlsx` 需要 `openpyxl`，可执行 `pip install -r requirements.txt`，CSV 与已有 JSON 数据不依赖它）
+**版本**：v0.3.5（连接中心把 CLI 与 MCP 合并为同一套嘉立创连接；EasyEDA API Skill 文档与约束移到板图工作区侧栏） · **平台**：Windows 10/11 · **依赖**：Python 3.10+（标准库即可运行；导入/导出 `.xlsx` 需要 `openpyxl`，可执行 `pip install -r requirements.txt`，CSV 与已有 JSON 数据不依赖它）
 
 ---
 
@@ -69,7 +69,7 @@ python app.py --port 8765
 | **审查** | 运行 6 项规则预检、调用嘉立创实时 DRC、按严重程度分组查看违规、点击违规在板图上定位、导出 Markdown 报告 |
 | **物料** | 由板图数据自动汇总的 BOM（按位号分组），支持搜索、点击位号跳回板图并选中器件、导出 CSV |
 | **库存** | 内嵌的「硬件物料核对清单 + 库存台账」：导入物料表、逐项打勾核对、登记本次用料、核对库存、库存台账与采购入库、立创核验、导出。左侧「库存」按钮带徽标：有待核对项显示剩余未核对数，否则有欠料时显示欠料项数 |
-| **连接** | **嘉立创 EDA 统一连接卡片**（v0.3.4 把 CLI 桥接 / MCP 通道 / EasyEDA API Skill 合并为一个入口）：安装与版本状态、会话列表、本地工程、同步板图、嘉立创原图；同一卡片内展示 CLI 桥接状态、启动/停止托管的 `lceda-pro --mcp http` 与受控写入开关、EasyEDA API Skill 文档规模 / Node.js 依赖 / Bridge 启停与 EDA 扩展连接状态；旁边是 AI 模型状态与快捷配置，下方是**最近变更队列**（确认执行 / 取消 / 撤销 / 在板图定位） |
+| **连接** | **嘉立创 EDA 统一连接卡片**（CLI 与 MCP 是同一套连接的两种用法，不再拆成两条通道）：安装与版本状态、会话列表、本地工程、同步板图、嘉立创原图；同一卡片内查看 MCP 模式 / PID / 端口 / 工具清单、启动或停止 MCP 模式、受控写入开关；旁边是 AI 模型状态与快捷配置，下方是**最近变更队列**（确认执行 / 取消 / 撤销 / 在板图定位）。EasyEDA API Skill 的文档规模、使用约束与 Bridge 控制位于板图工作区左侧栏的「API 文档约束」卡片 |
 
 ### AI 副驾
 
@@ -197,7 +197,7 @@ python app.py --port 8765
 
 - 需要时自动拉起 `lceda-pro --mcp http`（优先端口 3030，被占用时顺延，随机令牌鉴权，不暴露令牌）；
 - 通过 JSON-RPC 2.0 完成 `initialize → tools/list → tools/call`；
-- 在「连接」页的 **嘉立创 EDA 专业版** 统一连接卡片里的「MCP 通道」区块，可以查看运行状态、PID、端口、协议版本与工具清单，也可以手动「启动 / 停止 MCP 通道」。
+- 在「连接」页的 **嘉立创 EDA 专业版** 统一连接卡片的「MCP 模式」一行与 MCP 工具区，可以查看运行状态、PID、端口、协议版本与工具清单，也可以手动「启动 / 停止 MCP 模式」（CLI 与 MCP 同属一套 `lceda-pro` 连接，只在这里统一管理）。
 
 #### AI 能用 MCP 做什么
 
@@ -242,12 +242,12 @@ python app.py --port 8765
 
 工作台已把嘉立创官方 **EasyEDA API Skill**（`skills/easyeda-api/`，v1.0.3，MIT，作者 JLCEDA）真正接入本地工具，而不只是放在仓库里：
 
-- **连接中心 EasyEDA API Skill 通道区块**（v0.3.3 起；v0.3.4 并入「嘉立创 EDA 专业版」统一连接卡片）：展示 Skill 版本、技能目录、文档规模（120 个 API 类 / 62 个枚举 / 70 个接口 / 19 个类型别名 / 13 篇开发指南，共 287 篇 Markdown）、Node.js 与 `ws` 依赖状态、Bridge 运行端口 / PID、嘉立创 EDA 扩展连接状态；支持一键启动 / 停止 Bridge。
+- **板图工作区左侧栏「API 文档约束」卡片**（v0.3.5 从连接中心移入）：展示 Skill 版本、文档规模（120 个 API 类 / 62 个枚举 / 70 个接口 / 19 个类型别名 / 13 篇开发指南，共 287 篇 Markdown）、核心文档约束（中英文命名规范、`easyeda_skill` 只读检索、Bridge 代码必须 `return` / `await` 且禁用 Node.js API、改板必须走待确认流程）、Bridge 运行端口 / PID 与 EDA 扩展连接状态；支持在板图侧栏直接启动 / 停止 Bridge 和「问 AI」。
 - **AI 副驾新增只读工具 `easyeda_skill`**：`action=search` 按关键词检索 API 参考、扩展开发指南与 Bridge 文档并返回命中路径和片段；`action=read` 精读指定文档（每次最多约 1.4 万字符）；`action=status` 查看 Skill 与 Bridge 状态。文档按需检索，不会把 287 篇文档整包塞进提示词。
 - **Bridge 托管**：工作台在 `skills/easyeda-api/` 下启动 `node scripts/bridge-server.mjs`（仅监听 `127.0.0.1:49620–49629`），日志写入 `data/easyeda_bridge.log`；Node.js 路径可用环境变量 `PCB_COPILOT_NODE` 覆盖。
 - **安全边界**：`easyeda_skill` 只读；涉及改板仍走既有受控写入流程（`propose_component_change` → 用户确认 → 备份 → 执行 → 校验）。
 
-**在嘉立创 EDA 中使用 Bridge**：在嘉立创 EDA 专业版中安装并启用 `run-api-gateway.eext` 扩展（下载：<https://ext.lceda.cn/item/oshwhub/run-api-gateway>），在连接中心点击「启动 Bridge」，扩展加载后会自动注册到 Bridge；卡片会显示「EDA 已连接」及活动窗口 ID。
+**在嘉立创 EDA 中使用 Bridge**：在嘉立创 EDA 专业版中安装并启用 `run-api-gateway.eext` 扩展（下载：<https://ext.lceda.cn/item/oshwhub/run-api-gateway>），在板图工作区左侧栏「API 文档约束」卡片点击「启动 Bridge」，扩展加载后会自动注册到 Bridge；卡片会显示「EDA 已连接」及活动窗口 ID。
 
 **HTTP 接口**：`GET /api/skills/easyeda/status`、`POST /api/skills/easyeda/start`、`POST /api/skills/easyeda/stop`；`/api/bootstrap` 与 `/api/jlc/status` 也会返回 `easyeda_skill` 状态。
 
@@ -426,7 +426,7 @@ v0.2 为全量快照，常规双面板通常在数秒内完成。超大板（上
 - 后端：Python 3 标准库（`http.server` + `urllib`），无第三方依赖（仅库存工作区读写 `.xlsx` 时用到 `openpyxl`）；线程安全的状态管理。
 - 前端：原生 HTML / CSS / JavaScript，零构建、零框架；所有图形用 Canvas 2D 绘制。
 - 修改前端后无需重启后端（刷新窗口即可）；修改 Python 代码后需要重启服务。
-- 配置项集中在 `core/config.py`；AI 工具定义在 `core/ai.py` 的 `TOOLS` 中；嘉立创在编辑器里执行的快照脚本是 `core/jlc_snapshot.js`；MCP 客户端在 `core/mcp.py`；受控写入的提议/校验/备份/确认/撤销逻辑在 `core/server.py`；库存工作区业务（清单导入核对、台账、采购、导出、立创核验与线程安全 `InventoryService`）在 `core/inventory.py`，HTTP 路由在 `core/server.py`，前端渲染与弹窗在 `static/app.js`（`inv*` 函数）与 `static/app.css`（`.inv-*` 样式）。内置 EasyEDA API Skill 的加载 / 文档检索 / Bridge 托管在 `core/easyeda_skill.py`，连接中心统一连接卡片在 `static/app.js`（`renderConnect` / `toggleSkill`），样式为 `static/app.css` 的 `.jlc-unified-*` / `.channel-*`。
+- 配置项集中在 `core/config.py`；AI 工具定义在 `core/ai.py` 的 `TOOLS` 中；嘉立创在编辑器里执行的快照脚本是 `core/jlc_snapshot.js`；MCP 客户端在 `core/mcp.py`；受控写入的提议/校验/备份/确认/撤销逻辑在 `core/server.py`；库存工作区业务（清单导入核对、台账、采购、导出、立创核验与线程安全 `InventoryService`）在 `core/inventory.py`，HTTP 路由在 `core/server.py`，前端渲染与弹窗在 `static/app.js`（`inv*` 函数）与 `static/app.css`（`.inv-*` 样式）。内置 EasyEDA API Skill 的加载 / 文档检索 / Bridge 托管在 `core/easyeda_skill.py`，连接中心统一连接卡片与板图侧栏文档约束卡片在 `static/app.js`（`renderConnect` / `renderBoardSide` / `skillDocBlockHtml` / `toggleSkill`），样式为 `static/app.css` 的 `.jlc-unified-*` / `.skill-doc-*`。
 
 **v0.1.0 已实现**：5 个工作区、内置演示板、AI 流式对话 + 工具调用 + 离线演示、多服务商设置、嘉立创打开/挂接/同步/实时 DRC/定位/原图截图、BOM 与报告导出、启动/停止脚本与桌面快捷方式。
 
@@ -441,6 +441,8 @@ v0.2 为全量快照，常规双面板通常在数秒内完成。超大板（上
 **v0.3.3 内置 EasyEDA API Skill**：新增 `core/easyeda_skill.py` 把 `skills/easyeda-api/` 接入工作台：连接中心「CONNECTOR 04 · SKILL」卡片展示 Skill 版本、287 篇文档规模、Node.js / `ws` 依赖、Bridge 端口 / PID 与 EDA 扩展连接状态，并支持一键启动 / 停止 Bridge；AI 副驾工具 `easyeda_skill` 提供 `search` / `read` / `status` 只读检索，修改板图仍走受控提案；新增 `/api/skills/easyeda/status|start|stop` 接口。Bridge 启动后在 `127.0.0.1:49620–49629` 监听，需在嘉立创 EDA 专业版启用 `run-api-gateway.eext` 扩展后才会显示「EDA 已连接」。
 
 **v0.3.4 连接中心合并为统一连接卡片**：把原本三张独立的「嘉立创 EDA 专业版（CLI 桥接）」「嘉立创 MCP 通道」「EasyEDA API Skill」卡片合并为一张「CONNECTOR 01 · JLCEDA」统一连接卡片；卡片内分栏展示基础连接 / 会话 / 本地工程 / 嘉立创原图，以及 CLI 桥接、MCP 通道、EasyEDA API Skill 三个通道的状态与启停按钮。AI 模型接口（CONNECTOR 02）与「最近变更」队列独立保留在下方两栏，原有 MCP 通道启停、写入开关、Skill Bridge 启停与 `easyeda_skill` 工具行为不变。
+
+**v0.3.5 嘉立创连接再合并与 Skill 文档约束移入板图**：连接中心不再把「嘉立创 CLI 桥接」和「MCP 通道」拆成两个通道（两者本质是同一个 `lceda-pro` 程序的普通模式与 `--mcp http` 模式），统一合并为一张「嘉立创连接 · CLI + MCP 同一套连接」卡片，MCP 模式状态、PID / 端口、工具清单、启动 / 停止按钮与受控写入开关都并入该卡片，页面只保留 `CONNECTOR 01 · JLCEDA` 与 `CONNECTOR 02 · INTELLIGENCE` 两张卡；EasyEDA API Skill 的文档规模、四条文档约束（命名 / 检索 / 执行 / 改板）与 Bridge 启停移到板图工作区左侧栏的「API 文档约束」卡片（位于「API 余额」下方），可边看板图边查约束、直接启动 / 停止 Bridge 或点「问 AI」；`skillDocBlockHtml()` 统一渲染，`toggleSkill()` / `refreshJlc()` 在板图视图下自动刷新该侧栏卡片。
 
 **后续可以接着做**：
 

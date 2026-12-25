@@ -4,6 +4,14 @@
 > 仓库：https://github.com/B612-shelter/PCB_Copilot
 > 本文件按版本持续记录迭代内容，配合 GitHub 提交历史作为连续开发记录。
 
+## 2026-12-25 · v0.3.5 — 嘉立创连接合并为 CLI + MCP 一套，Skill 文档约束移入板图侧栏
+
+- 连接中心不再把「嘉立创 CLI 桥接」与「MCP 通道」拆成两条通道：两者本质是同一个 `lceda-pro` 程序（普通模式与 `--mcp http` 模式），合并为一张「嘉立创连接 · CLI + MCP 同一套连接」卡片；MCP 模式状态、PID / 端口、工具清单、启动 / 停止 MCP 模式按钮与受控写入开关全部并入该卡片，页面只保留 `CONNECTOR 01 · JLCEDA` 与 `CONNECTOR 02 · INTELLIGENCE` 两张卡。
+- EasyEDA API Skill 的文档规模、四条文档约束（命名规范 / `easyeda_skill` 只读检索 / Bridge 代码必须 `return` 与 `await` 且禁用 Node.js API / 改板必须走待确认受控写入）以及 Bridge 状态与启停控件，从连接中心移到**板图工作区左侧栏**「API 文档约束」卡片（位于「API 余额」下方），新增 `skillDocBlockHtml()` 统一渲染；`toggleSkill()` 与 `refreshJlc()` 在板图视图下自动重绘侧栏，支持边看板图边查约束、启动 / 停止 Bridge 或点「问 AI」。
+- 清理连接中心不再使用的 `.channel-*` 样式，新增板图侧栏 `.skill-doc-*` 样式并优化窄视口下标题与「问 AI」按钮不换行；`APP_VERSION` 升至 `0.3.5`。
+- 实测：连接中心仅一张嘉立创连接卡片，`/api/health` 返回版本 `0.3.5`；板图侧栏「API 文档约束」卡片显示 287 篇文档与四条约束，点击「启动 Bridge」后侧栏实时显示「Bridge 运行中 · 端口 49620 · PID」并可正常停止。
+- 版本说明：`0.3.5` 为 `0.3.4`「连接中心合并」的延续，进一步按「同一套连接」口径合并 CLI / MCP，并把 Skill 文档约束放回使用场景（板图工作区）。
+
 ## 2026-12-25 · v0.3.4 — 连接中心合并为嘉立创统一连接卡片
 
 - 将连接中心原本三张独立的「嘉立创 EDA 专业版（CLI 桥接）」「嘉立创 MCP 通道」「EasyEDA API Skill」卡片合并为一张 **CONNECTOR 01 · JLCEDA** 统一连接卡片，减少重复入口。

@@ -377,7 +377,7 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .side-block { margin-bottom: 18px; }
 .side-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 8px; padding: 0 2px; }
 .side-title { font: 700 10px var(--mono); letter-spacing: 1.5px; text-transform: uppercase; color: #6f809c; }
-.side-action { background: none; border: none; color: var(--faint); font-size: 10.5px; padding: 2px 5px; border-radius: 5px; display: inline-flex; align-items: center; gap: 3px; }
+.side-action { background: none; border: none; color: var(--faint); font-size: 10.5px; padding: 2px 5px; border-radius: 5px; display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; flex-shrink: 0; }
 .side-action:hover { color: var(--copper-2); background: var(--copper-soft); }
 .side-action .ic { width: 11px; height: 11px; }
 .info-card { border: 1px solid var(--line); background: rgba(12, 21, 37, 0.72); border-radius: 13px; padding: 12px 12px 10px; }
@@ -1010,30 +1010,33 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .mcp-tool-chip { display: inline-flex; align-items: center; padding: 4px 9px; border-radius: 8px; border: 1px solid rgba(91, 157, 255, 0.26); background: rgba(91, 157, 255, 0.08); color: #b6cdf0; font-size: 11.5px; }
 
 /* ==========================================================================
-   v0.3.4 · 嘉立创 EDA 统一连接卡片（CLI + MCP + Skill 合并）
+   v0.3.5 · 嘉立创 EDA 统一连接卡片（CLI + MCP 同一套连接）与板图侧栏 Skill 文档约束
    ========================================================================== */
 .jlc-unified-card { margin-bottom: 16px; }
 .jlc-unified-grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr); gap: 20px; align-items: start; }
 .jlc-col { min-width: 0; }
 .jlc-col + .jlc-col { padding-left: 20px; border-left: 1px solid rgba(148, 163, 184, 0.11); }
-.channel-list { display: flex; flex-direction: column; gap: 9px; }
-.channel-row { border: 1px solid var(--line); border-radius: 12px; background: rgba(9, 15, 28, 0.5); padding: 11px 12px; }
-.channel-head { display: flex; align-items: flex-start; gap: 10px; }
-.channel-ico { width: 31px; height: 31px; border-radius: 9px; display: grid; place-items: center; flex-shrink: 0; border: 1px solid var(--line); }
-.channel-ico .ic { width: 15px; height: 15px; }
-.channel-ico.jlc { background: rgba(45, 212, 191, 0.12); color: #6ee7d4; border-color: rgba(45, 212, 191, 0.24); }
-.channel-ico.mcp { background: rgba(91, 157, 255, 0.12); color: #9cc2ff; border-color: rgba(91, 157, 255, 0.24); }
-.channel-ico.skill { background: rgba(167, 139, 250, 0.12); color: #c4b5fd; border-color: rgba(167, 139, 250, 0.24); }
-.channel-main { flex: 1; min-width: 0; }
-.channel-title { font-size: 13px; font-weight: 650; color: #e9f0fb; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
-.channel-desc { font-size: 11.8px; color: var(--muted); line-height: 1.65; margin-top: 3px; }
-.channel-meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.channel-chip { display: inline-flex; align-items: center; min-height: 22px; padding: 2px 7px; border-radius: 6px; border: 1px solid rgba(148, 163, 184, 0.14); background: rgba(148, 163, 184, 0.05); font-size: 10.8px; line-height: 1.45; color: #9eb0cb; }
-.channel-chip .mono { font-family: var(--mono); }
-.channel-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.channel-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 4px; }
 .channel-tools .hint { font-size: 11px; color: var(--faint); line-height: 1.6; }
-.channel-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 9px; }
-.skill-channel .mcp-tool-chip { border-color: rgba(167, 139, 250, 0.28); background: rgba(167, 139, 250, 0.08); color: #cfc4f5; }
+
+/* 板图工作区侧栏 · EasyEDA API 文档约束 */
+.skill-doc-card { border: 1px solid rgba(167, 139, 250, 0.24); background: linear-gradient(160deg, rgba(36, 30, 68, 0.55), rgba(12, 21, 37, 0.78)); border-radius: 13px; padding: 10px 11px; }
+.skill-doc-top { display: flex; align-items: center; justify-content: space-between; gap: 7px; flex-wrap: wrap; }
+.skill-doc-name { font-size: 12px; font-weight: 650; color: #e6e0ff; }
+.skill-doc-name .mono { font-size: 10.5px; font-weight: 500; color: #b8a8e8; }
+.skill-doc-stats { display: flex; flex-wrap: wrap; gap: 5px 9px; font-size: 10.4px; color: #9eb0cb; margin-top: 7px; padding-bottom: 8px; border-bottom: 1px solid rgba(148, 163, 184, 0.12); }
+.skill-doc-stats b { color: #e9f0fb; font-weight: 650; }
+.skill-doc-rules { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.skill-doc-rule { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 6px; font-size: 10.6px; line-height: 1.58; color: #a9b9d3; }
+.skill-doc-rule b { color: #cfc4f5; font-weight: 650; }
+.skill-doc-rule code { font: 500 10px var(--mono); color: #e3d8ff; background: rgba(167, 139, 250, 0.1); border: 1px solid rgba(167, 139, 250, 0.18); border-radius: 4px; padding: 0 3px; }
+.skill-doc-bridge { margin-top: 8px; padding-top: 7px; border-top: 1px solid rgba(148, 163, 184, 0.12); font-size: 10.5px; color: var(--muted); line-height: 1.55; }
+.skill-doc-warn { margin-top: 7px; padding: 6px 8px; border-radius: 8px; border: 1px solid rgba(247, 185, 85, 0.25); background: rgba(247, 185, 85, 0.07); color: #e3c28b; font-size: 10.5px; line-height: 1.55; }
+.skill-doc-warn.info { border-color: rgba(91, 157, 255, 0.25); background: rgba(91, 157, 255, 0.07); color: #b6cdf0; }
+.skill-doc-warn a { color: #9cc2ff; }
+.skill-doc-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-top: 9px; }
+.skill-doc-actions .btn { flex: 1 1 auto; justify-content: center; }
+.skill-doc-err { width: 100%; font-size: 10px; line-height: 1.5; color: #f0b3b9; }
 @media (max-width: 1020px) {
   .jlc-unified-grid { grid-template-columns: 1fr; }
   .jlc-col + .jlc-col { padding-left: 0; border-left: none; border-top: 1px solid rgba(148, 163, 184, 0.11); padding-top: 14px; }
