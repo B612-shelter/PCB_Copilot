@@ -32,7 +32,7 @@ RUNTIME_FILE = DATA_DIR / "runtime.json"
 
 APP_NAME = "PCB Copilot"
 APP_FULL_NAME = "PCB Copilot · AI PCB 本地工作台"
-APP_VERSION = "0.3.0"
+APP_VERSION = "0.3.2"
 
 for _d in (DATA_DIR, CAPTURE_DIR, EXPORT_DIR, BACKUP_DIR, TMP_DIR,
            INVENTORY_DIR, INVENTORY_STATE_DIR, INVENTORY_BOMS_DIR,
@@ -136,7 +136,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "api_key": "",
         "model": "deepseek-chat",
         "temperature": 0.3,
-        "max_tokens": 2048,
+        "max_tokens": 32768,
     },
     "jlc": {
         "exe_path": "",

@@ -84,6 +84,8 @@
       chat: [],
       streaming: false,
       abort: null,
+      balance: { state: 'idle', loading: false, data: null, error: null, ts: 0 },
+      balanceWarned: false,
       msgSeq: 0,
       toolSeq: 0,
       thinkOpen: {},
@@ -1593,6 +1595,123 @@
     }).join('');
   }
 
+  const BALANCE_WARN_THRESHOLD = 5;
+  const BALANCE_DANGER_THRESHOLD = 2;
+
+  function balanceCurrencySymbol(cur) {
+    const c = String(cur || '').toUpperCase();
+    if (c === 'CNY' || c === 'RMB') return '¥';
+    if (c === 'USD') return '$';
+    if (c === 'EUR') return '€';
+    return '';
+  }
+
+  function fmtBalanceAmount(value, cur) {
+    const n = Number(value);
+    const val = Number.isFinite(n) ? n.toFixed(2) : '—';
+    const sym = balanceCurrencySymbol(cur);
+    return sym ? `${sym}${val}` : `${cur || ''} ${val}`.trim();
+  }
+
+  function balanceLevelOf(b) {
+    if (!b) return 'ok';
+    const total = Number(b.total);
+    if (b.is_available === false || !Number.isFinite(total) || total <= 0) return 'danger';
+    if (total <= BALANCE_DANGER_THRESHOLD) return 'danger';
+    if (total < BALANCE_WARN_THRESHOLD) return 'warn';
+    return 'ok';
+  }
+
+  function balanceCardHtml() {
+    const ai = S.settings?.ai || {};
+    const b = S.ui.balance || {};
+    const configured = !!ai.configured;
+    const loading = !!b.loading;
+    if (!configured) {
+      return `<div class="balance-card muted"><div class="balance-empty">${icon('key')}<span>尚未配置 AI 接口，配置后将在此显示 API 余额。</span></div><button class="btn ghost sm balance-config-btn" type="button" data-action="open-settings-ai">${icon('settings')}去配置</button></div>`;
+    }
+    if (b.state === 'idle' || (loading && !b.data)) {
+      return `<div class="balance-card muted"><div class="balance-top"><span class="balance-amount balance-loading">查询中…</span></div><div class="balance-sub">正在向 ${esc(providerById(ai.provider).label)} 查询账户余额</div></div>`;
+    }
+    if (b.state === 'unsupported') {
+      return `<div class="balance-card muted"><div class="balance-top"><span class="balance-amount">—</span><span class="balance-badge muted">不支持查询</span></div><div class="balance-sub">${esc((b.error && b.error.message) || '当前服务商暂不支持余额自动查询')}</div><div class="balance-warn">${icon('info')}<span>余额卡片目前适配 DeepSeek 官方接口，其他服务商请前往控制台查看。</span></div></div>`;
+    }
+    if (b.state === 'error' || !b.data) {
+      const msg = (b.error && b.error.message) || '余额查询失败';
+      const hint = (b.error && b.error.hint) || '';
+      return `<div class="balance-card danger"><div class="balance-top"><span class="balance-amount">—</span><span class="balance-badge danger">查询失败</span></div><div class="balance-warn">${icon('alert')}<span>${esc(msg)}${hint ? ` ${esc(hint)}` : ''}</span></div></div>`;
+    }
+    const data = b.data;
+    const level = balanceLevelOf(data);
+    const sym = balanceCurrencySymbol(data.currency) || '';
+    const totalText = fmtBalanceAmount(data.total, data.currency);
+    const badgeText = level === 'danger' ? (Number(data.total) <= 0 || data.is_available === false ? '余额不可用' : '余额不足') : level === 'warn' ? '余额偏低' : '余额充足';
+    const detail = `充值 ${esc(fmtBalanceAmount(data.topped_up, data.currency))} · 赠金 ${esc(fmtBalanceAmount(data.granted, data.currency))}`;
+    const timeText = b.ts ? new Date(b.ts).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) : '';
+    let warnHtml = '';
+    if (level === 'danger') {
+      warnHtml = `<div class="balance-warn">${icon('alert')}<span>${data.is_available === false || Number(data.total) <= 0 ? '账户余额已不可用，请立即前往服务商控制台充值，否则 AI 对话会失败。' : `余额已不足 ${esc(sym)}${BALANCE_DANGER_THRESHOLD}，请尽快充值，避免分析中途中断。`}</span></div>`;
+    } else if (level === 'warn') {
+      warnHtml = `<div class="balance-warn">${icon('alert')}<span>余额低于 ${esc(sym)}${BALANCE_WARN_THRESHOLD}，建议及时充值，避免分析中途中断。</span></div>`;
+    }
+    return `<div class="balance-card ${level}">
+      <div class="balance-top">
+        <span class="balance-amount" title="API 账户总余额">${esc(totalText)}</span>
+        <span class="balance-badge ${level}">${esc(badgeText)}</span>
+      </div>
+      <div class="balance-sub">${esc(providerById(ai.provider).label)} · ${esc(ai.model || '模型未设置')}</div>
+      <div class="balance-meta"><span>${detail}</span><span>${timeText ? `更新 ${esc(timeText)}` : ''}${loading ? ' · 刷新中' : ''}</span></div>
+      ${warnHtml}
+    </div>`;
+  }
+
+  function renderBalance() {
+    const box = $('#balanceCard');
+    if (box) box.innerHTML = balanceCardHtml();
+    const btn = document.querySelector('[data-action="refresh-balance"]');
+    if (btn) {
+      btn.disabled = !!S.ui.balance?.loading;
+      btn.innerHTML = S.ui.balance?.loading ? '<span class="mini-spin"></span>查询中' : `${icon('refresh')}刷新`;
+    }
+  }
+
+  async function refreshBalance(manual = false) {
+    if (S.ui.balance?.loading) return;
+    const ai = S.settings?.ai || {};
+    if (!ai.configured) {
+      S.ui.balance = { state: 'unconfigured', loading: false, data: null, error: null, ts: 0 };
+      renderBalance();
+      return;
+    }
+    const prev = S.ui.balance || {};
+    S.ui.balance = { ...prev, loading: true };
+    renderBalance();
+    try {
+      const res = await apiGet('/api/ai/balance');
+      if (res && res.ok && res.balance) {
+        const b = res.balance;
+        const level = balanceLevelOf(b);
+        S.ui.balance = { state: 'ok', loading: false, data: b, error: null, ts: Date.now(), level };
+        if (level === 'ok') {
+          S.ui.balanceWarned = false;
+        } else if (!S.ui.balanceWarned) {
+          S.ui.balanceWarned = true;
+          toast(`API 余额${level === 'danger' ? '不足' : '偏低'}：${fmtBalanceAmount(b.total, b.currency)}，请及时充值`, 'warn', 6000);
+        }
+      } else if (res && res.error && res.error.code === 'BALANCE_UNSUPPORTED') {
+        S.ui.balance = { state: 'unsupported', loading: false, data: null, error: res.error, ts: 0 };
+      } else {
+        const error = (res && res.error) || { message: '余额查询失败' };
+        S.ui.balance = { state: 'error', loading: false, data: null, error, ts: 0 };
+        if (manual) toast('余额查询失败：' + (error.message || '未知错误'), 'error', 4500);
+      }
+    } catch (err) {
+      S.ui.balance = { state: 'error', loading: false, data: null, error: { message: err.message || '请求失败' }, ts: 0 };
+      if (manual) toast('余额查询失败：' + (err.message || String(err)), 'error', 4500);
+    }
+    renderBalance();
+  }
+
   function renderBoardSide() {
     const el = $('#boardSide');
     if (!el) return;
@@ -1625,6 +1744,15 @@
           </div>
           <div class="info-sync">${icon('clock')}<span>${esc(syncText)}</span></div>
         </div>
+      </div>
+      <div class="side-block">
+        <div class="side-head">
+          <span class="side-title">API 余额</span>
+          ${S.settings?.ai?.configured
+            ? `<button class="side-action" type="button" data-action="refresh-balance" ${S.ui.balance?.loading ? 'disabled' : ''}>${S.ui.balance?.loading ? '<span class="mini-spin"></span>查询中' : `${icon('refresh')}刷新`}</button>`
+            : `<button class="side-action" type="button" data-action="open-settings-ai">${icon('settings')}去配置</button>`}
+        </div>
+        <div id="balanceCard">${balanceCardHtml()}</div>
       </div>
       <div class="side-block">
         <div class="side-head"><span class="side-title">图层与标记</span><button class="side-action" type="button" data-action="layers-all-on">${icon('eye')}全部显示</button></div>
@@ -2422,7 +2550,10 @@
   }
 
   function toolChipHtml(t) {
-    const ico = t.status === 'running' ? '<span class="mini-spin"></span>' : icon(t.status === 'error' ? 'x' : 'check');
+    const status = t.status || 'running';
+    let ico = icon(status === 'error' ? 'x' : 'check');
+    if (status === 'running') ico = '<span class="mini-spin"></span>';
+    else if (status === 'cancelled') ico = icon('stop');
     let arg = '';
     if (t.args) {
       if (t.args.designator) arg = t.args.designator + (t.name === 'propose_component_change' ? ` · ${CHANGE_ACTION_LABELS[t.args.action] || t.args.action || ''}` : '');
@@ -2432,8 +2563,142 @@
       else if (t.name === 'jlc_mcp') arg = [t.args.action, t.args.path || t.args.query].filter(Boolean).join(' · ') || 'MCP';
     }
     const argHtml = arg ? `<span class="tool-arg">${esc(arg)}</span>` : '';
-    const sumHtml = t.status !== 'running' && t.summary ? `<span class="tool-summary" title="${esc(t.summary)}">${esc(t.summary)}</span>` : '';
-    return `<div class="tool-chip ${esc(t.status || 'running')}"><span class="tool-ico">${ico}</span><span class="tool-name">${esc(t.label || t.name || '工具')}</span>${argHtml}${sumHtml}</div>`;
+    const sumHtml = status !== 'running' && t.summary ? `<span class="tool-summary" title="${esc(t.summary)}">${esc(t.summary)}</span>` : '';
+    return `<div class="tool-chip ${esc(status)}"><span class="tool-ico">${ico}</span><span class="tool-name">${esc(t.label || t.name || '工具')}</span>${argHtml}${sumHtml}</div>`;
+  }
+
+  function thinkStateInfo(msg) {
+    if (msg.error) return { cls: 'paused', sig: 'interrupted', html: '思考已中断' };
+    if (msg.stopped) return { cls: 'paused', sig: 'stopped', html: '已暂停思考' };
+    if (msg.streaming && !msg.content) return { cls: 'live', sig: 'live', html: '<span class="mini-spin"></span>思考中' };
+    return { cls: 'done', sig: 'done', html: '已完成思考' };
+  }
+
+  function thinkStateHtml(msg) {
+    const info = thinkStateInfo(msg);
+    return `<span class="think-state ${info.cls}" data-sig="${info.sig}">${info.html}</span>`;
+  }
+
+  function toolListHtml(msg) {
+    const tools = msg.tools || [];
+    const notes = msg.notes || [];
+    if (!tools.length && !notes.length) return '';
+    const chips = tools.map(toolChipHtml).join('');
+    const noteHtml = notes.map((n) => `<div class="tool-note${n.running ? ' running' : ''}${n.stopped ? ' stopped' : ''}">${n.running ? '<span class="mini-spin"></span>' : icon(n.stopped ? 'stop' : 'info')}<span>${esc(n.text)}</span>${n.stopped ? '<span class="tool-note-stop">已停止</span>' : ''}</div>`).join('');
+    return `<div class="tool-list">${chips}${noteHtml}</div>`;
+  }
+
+  function thinkBoxHtml(msg) {
+    if (!msg.thinking) return '';
+    const open = !!S.ui.thinkOpen[msg.id];
+    return `<div class="think-box ${open ? 'open' : ''}"><button type="button" class="think-toggle" data-think="${msg.id}">${icon('think')}<span>思考过程</span><span class="faint">· <span class="think-count">${msg.thinking.length}</span> 字</span>${thinkStateHtml(msg)}${icon('chevron-down', 'ic chev')}</button><div class="think-body">${esc(msg.thinking)}</div></div>`;
+  }
+
+  function errorBoxHtml(e) {
+    return `<div class="msg-error"><strong>${icon('alert')}${esc(e.message || '请求失败')}${e.code ? ` <span class="mono" style="font-weight:500;font-size:10.5px;opacity:.75">[${esc(e.code)}]</span>` : ''}</strong>${e.hint ? `<div class="err-hint">${esc(e.hint)}</div>` : ''}${e.detail ? `<div class="err-detail">${esc(String(e.detail).slice(0, 320))}</div>` : ''}<button type="button" class="btn ghost sm" data-action="open-settings-ai">${icon('settings')}检查 AI 配置</button></div>`;
+  }
+
+  function changeIdsOf(msg) {
+    return unique([...(msg.changeIds || []), ...(msg.tools || []).map((t) => t.changeId)].filter((id) => id && S.ui.changes.byId[id]));
+  }
+
+  function assistantShellHtml(msg) {
+    return `<div class="msg assistant" data-mid="${msg.id}">
+      <div class="msg-avatar">${icon('sparkles')}</div>
+      <div class="msg-body">
+        <div class="msg-role"><b>PCB 副驾</b><span>${fmtTime(msg.ts)}</span>${msg.offline ? '<span class="offline-tag">离线演示回答</span>' : ''}</div>
+        <div class="msg-parts">
+          <div class="msg-slot" data-slot="tools"></div>
+          <div class="msg-slot" data-slot="think"></div>
+          <div class="msg-slot" data-slot="content"></div>
+          <div class="msg-slot" data-slot="typing"></div>
+          <div class="msg-slot" data-slot="changes"></div>
+          <div class="msg-slot" data-slot="error"></div>
+          <div class="msg-slot" data-slot="stopped"></div>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function setSlotHtml(slot, html) {
+    if (!slot) return;
+    const next = html || '';
+    if ((slot._html || '') === next) return;
+    slot._html = next;
+    slot.innerHTML = next;
+  }
+
+  /** 原位更新消息内容：保留 .msg 根节点与各 slot 节点，避免流式刷新时反复重播入场动画 / 重置打字点动画。 */
+  function patchAssistantMessage(el, msg) {
+    const slot = (name) => el.querySelector(`.msg-slot[data-slot="${name}"]`);
+    setSlotHtml(slot('tools'), toolListHtml(msg));
+
+    const thinkSlot = slot('think');
+    if (thinkSlot) {
+      if (!msg.thinking) {
+        if ((thinkSlot._html || '') !== '') { thinkSlot._html = ''; thinkSlot.innerHTML = ''; }
+      } else if (!thinkSlot.querySelector('.think-box')) {
+        const html = thinkBoxHtml(msg);
+        thinkSlot._html = html;
+        thinkSlot.innerHTML = html;
+      } else {
+        const box = thinkSlot.querySelector('.think-box');
+        const body = box.querySelector('.think-body');
+        if (body) {
+          const stick = body.scrollHeight - body.scrollTop - body.clientHeight < 28;
+          if (body.textContent !== msg.thinking) {
+            body.textContent = msg.thinking;
+            if (stick) body.scrollTop = body.scrollHeight;
+          }
+        }
+        const cnt = box.querySelector('.think-count');
+        if (cnt) cnt.textContent = String(msg.thinking.length);
+        const st = box.querySelector('.think-state');
+        const info = thinkStateInfo(msg);
+        if (st && st.dataset.sig !== info.sig) {
+          st.className = `think-state ${info.cls}`;
+          st.innerHTML = info.html;
+          st.dataset.sig = info.sig;
+        }
+      }
+    }
+
+    const contentSlot = slot('content');
+    if (contentSlot) {
+      if (!msg.content) {
+        if ((contentSlot._html || '') !== '') { contentSlot._html = ''; contentSlot.innerHTML = ''; }
+      } else {
+        setSlotHtml(contentSlot, `<div class="msg-bubble md">${md(msg.content)}</div>`);
+      }
+    }
+
+    const typingSlot = slot('typing');
+    if (typingSlot) {
+      const hasRunning = (msg.tools || []).some((t) => t.status === 'running') || (msg.notes || []).some((n) => n.running);
+      const waiting = !!(msg.streaming && !msg.content && !msg.error && !msg.stopped && !hasRunning);
+      const html = waiting ? '<div class="msg-typing"><span class="typing-dot"></span><span class="typing-dot"></span><span class="typing-dot"></span></div>' : '';
+      setSlotHtml(typingSlot, html);
+    }
+
+    const changeSlot = slot('changes');
+    if (changeSlot) {
+      const ids = changeIdsOf(msg);
+      const sig = ids.map((id) => {
+        const c = S.ui.changes.byId[id] || {};
+        return `${id}:${c.status || ''}:${c.status_label || ''}:${S.ui.changeBusy[id] || ''}`;
+      }).join('|');
+      if (!ids.length) {
+        if (changeSlot._sig) { changeSlot._sig = ''; changeSlot.innerHTML = ''; }
+      } else if (changeSlot._sig !== sig) {
+        changeSlot._sig = sig;
+        changeSlot.innerHTML = `<div class="change-list">${ids.map((id) => changeCardHtml(id)).join('')}</div>`;
+      }
+    }
+
+    const errSlot = slot('error');
+    if (errSlot) setSlotHtml(errSlot, msg.error ? errorBoxHtml(msg.error) : '');
+    const stopSlot = slot('stopped');
+    if (stopSlot) setSlotHtml(stopSlot, msg.stopped ? '<div class="msg-stopped">已停止生成，以上为已返回的内容。</div>' : '');
   }
 
   function renderMessageHtml(msg) {
@@ -2446,55 +2711,40 @@
         </div>
       </div>`;
     }
-    const parts = [];
-    const tools = msg.tools || [];
-    const notes = msg.notes || [];
-    if (tools.length || notes.length) {
-      parts.push(`<div class="tool-list">${tools.map(toolChipHtml).join('')}${notes.map((n) => `<div class="tool-note">${n.running ? '<span class="mini-spin"></span>' : icon('info')}<span>${esc(n.text)}</span></div>`).join('')}</div>`);
-    }
-    if (msg.thinking) {
-      const open = !!S.ui.thinkOpen[msg.id];
-      parts.push(`<div class="think-box ${open ? 'open' : ''}"><button type="button" class="think-toggle" data-think="${msg.id}">${icon('think')}思考过程 <span class="faint">· ${msg.thinking.length} 字</span>${icon('chevron-down', 'ic chev')}</button><div class="think-body">${esc(msg.thinking)}</div></div>`);
-    }
-    if (msg.content) {
-      parts.push(`<div class="msg-bubble md">${md(msg.content)}</div>`);
-    } else if (msg.streaming && !msg.error) {
-      const hasRunning = tools.some((t) => t.status === 'running') || notes.some((n) => n.running);
-      if (!hasRunning) parts.push('<div class="msg-typing"><span class="typing-dot"></span><span class="typing-dot"></span><span class="typing-dot"></span></div>');
-    }
-    const changeIds = unique([...(msg.changeIds || []), ...tools.map((t) => t.changeId)].filter((id) => id && S.ui.changes.byId[id]));
-    if (changeIds.length) {
-      parts.push(`<div class="change-list">${changeIds.map((id) => changeCardHtml(id)).join('')}</div>`);
-    }
-    if (msg.error) {
-      const e = msg.error;
-      parts.push(`<div class="msg-error"><strong>${icon('alert')}${esc(e.message || '请求失败')}${e.code ? ` <span class="mono" style="font-weight:500;font-size:10.5px;opacity:.75">[${esc(e.code)}]</span>` : ''}</strong>${e.hint ? `<div class="err-hint">${esc(e.hint)}</div>` : ''}${e.detail ? `<div class="err-detail">${esc(String(e.detail).slice(0, 320))}</div>` : ''}<button type="button" class="btn ghost sm" data-action="open-settings-ai">${icon('settings')}检查 AI 配置</button></div>`);
-    }
-    if (msg.stopped) parts.push('<div class="msg-stopped">已停止生成，以上为已返回的内容。</div>');
-    return `<div class="msg assistant" data-mid="${msg.id}">
-      <div class="msg-avatar">${icon('sparkles')}</div>
-      <div class="msg-body">
-        <div class="msg-role"><b>PCB 副驾</b><span>${fmtTime(msg.ts)}</span>${msg.offline ? '<span class="offline-tag">离线演示回答</span>' : ''}</div>
-        ${parts.join('')}
-      </div>
-    </div>`;
+    return assistantShellHtml(msg);
   }
 
   function refreshMessage(msg) {
     const list = $('#chatList');
     if (!list) return;
-    const tmp = document.createElement('div');
-    tmp.innerHTML = renderMessageHtml(msg);
-    const fresh = tmp.firstElementChild;
-    if (!fresh) return;
-    const old = list.querySelector(`[data-mid="${msg.id}"]`);
-    if (old) old.replaceWith(fresh); else list.appendChild(fresh);
+    let el = list.querySelector(`.msg[data-mid="${msg.id}"]`);
+    if (!el) {
+      const tmp = document.createElement('div');
+      tmp.innerHTML = renderMessageHtml(msg);
+      el = tmp.firstElementChild;
+      if (!el) return;
+      list.appendChild(el);
+    }
+    if (msg.role === 'assistant') patchAssistantMessage(el, msg);
     if (msg._pin) scrollChatBottom(true);
   }
 
   function queueMessageRefresh(msg) {
     if (msg._timer) return;
     msg._timer = setTimeout(() => { msg._timer = null; refreshMessage(msg); }, 45);
+  }
+
+  function markAssistantStopped(msg) {
+    if (!msg || msg.role !== 'assistant') return;
+    msg.stopped = true;
+    msg.streaming = false;
+    if (msg._timer) { clearTimeout(msg._timer); msg._timer = null; }
+    (msg.tools || []).forEach((t) => {
+      if (t.status === 'running') { t.status = 'cancelled'; t.summary = '已停止'; }
+    });
+    (msg.notes || []).forEach((n) => {
+      if (n.running) { n.running = false; n.stopped = true; }
+    });
   }
 
   function finishAssistant(msg) {
@@ -2507,7 +2757,7 @@
   }
 
   function handleChatEvent(msg, ev) {
-    if (!ev || !ev.type) return;
+    if (!ev || !ev.type || msg.stopped) return;
     switch (ev.type) {
       case 'meta':
         msg.offline = !!ev.offline;
@@ -2584,7 +2834,8 @@
     refreshMessage(asst);
     if (input) { input.value = ''; autoGrowInput(input); }
     S.ui.streaming = true;
-    S.ui.abort = new AbortController();
+    const ctrl = new AbortController();
+    S.ui.abort = ctrl;
     renderAiChrome();
     scrollChatBottom(true);
     const history = S.ui.chat
@@ -2596,7 +2847,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ messages: history }),
-        signal: S.ui.abort.signal,
+        signal: ctrl.signal,
       });
       if (!resp.ok || !resp.body) {
         let message = `AI 请求失败（HTTP ${resp.status}）`;
@@ -2632,8 +2883,8 @@
       if (buf.trim()) handleChunk(buf);
       if (!asst._done && !asst.error) finishAssistant(asst);
     } catch (err) {
-      if (err && err.name === 'AbortError') {
-        asst.stopped = true;
+      if ((err && err.name === 'AbortError') || asst.stopped) {
+        markAssistantStopped(asst);
       } else {
         asst.error = {
           message: (err && err.message) ? err.message : '请求失败',
@@ -2641,15 +2892,32 @@
         };
       }
     } finally {
-      S.ui.streaming = false;
-      S.ui.abort = null;
+      if (S.ui.abort === ctrl) {
+        S.ui.streaming = false;
+        S.ui.abort = null;
+      }
+      if (asst.stopped) markAssistantStopped(asst);
       finishAssistant(asst);
       renderAiChrome();
     }
   }
 
   function stopChat() {
-    if (S.ui.abort) S.ui.abort.abort();
+    let asst = null;
+    for (let i = S.ui.chat.length - 1; i >= 0; i--) {
+      const m = S.ui.chat[i];
+      if (m.role === 'assistant' && m.streaming) { asst = m; break; }
+    }
+    if (asst) {
+      markAssistantStopped(asst);
+      asst._pin = false;
+      refreshMessage(asst);
+    }
+    const ctrl = S.ui.abort;
+    S.ui.streaming = false;
+    S.ui.abort = null;
+    if (ctrl) { try { ctrl.abort(); } catch (e) { /* ignore */ } }
+    renderAiChrome();
   }
 
   function autoGrowInput(el) {
@@ -3112,6 +3380,7 @@
     renderAllViews();
     updateTopbar();
     renderAiChrome();
+    refreshBalance();
     await refreshJlc();
   }
 
@@ -3186,7 +3455,7 @@
       base_url: String(sd.ai.base_url || '').trim(),
       model: String(sd.ai.model || '').trim(),
       temperature: Number(sd.ai.temperature ?? 0.3),
-      max_tokens: clamp(parseInt(sd.ai.max_tokens || 2048, 10) || 2048, 128, 32768),
+      max_tokens: clamp(parseInt(sd.ai.max_tokens || 32768, 10) || 32768, 128, 393216),
     };
     const k = String(sd.keyInput || '').trim();
     if (k) out.api_key = k;
@@ -3257,7 +3526,7 @@
         base_url: String(sd.ai.base_url || '').trim(),
         model: String(sd.ai.model || '').trim(),
         temperature: Number(sd.ai.temperature ?? 0.3),
-        max_tokens: clamp(parseInt(sd.ai.max_tokens || 2048, 10) || 2048, 128, 32768),
+        max_tokens: clamp(parseInt(sd.ai.max_tokens || 32768, 10) || 32768, 128, 393216),
       },
       jlc: {
         exe_path: String(sd.jlc.exe_path || '').trim(),
@@ -3320,7 +3589,7 @@
       });
       q('#setMaxTokens')?.addEventListener('input', (e) => {
         const v = parseInt(e.target.value, 10);
-        sd.ai.max_tokens = isNaN(v) ? 2048 : clamp(v, 128, 32768);
+        sd.ai.max_tokens = isNaN(v) ? 32768 : clamp(v, 128, 393216);
       });
       root.querySelectorAll('[data-provider]').forEach((b) => b.addEventListener('click', () => sdSelectProvider(b.dataset.provider)));
       root.querySelectorAll('[data-model]').forEach((b) => b.addEventListener('click', () => {
@@ -3405,8 +3674,8 @@
             <div class="range-wrap"><input type="range" id="setTemp" min="0" max="1.5" step="0.05" value="${temp}"><span class="range-val" id="tempVal">${temp.toFixed(2)}</span></div>
           </div>
           <div class="field">
-            <label>最大输出 tokens <small>128 – 32768</small></label>
-            <input class="input" id="setMaxTokens" type="number" min="128" max="32768" step="128" value="${Number(sd.ai.max_tokens || 2048)}">
+            <label>最大输出 tokens <small>默认 32768 · 最高 393216（不要超过所选模型上限）</small></label>
+            <input class="input" id="setMaxTokens" type="number" min="128" max="393216" step="128" value="${Number(sd.ai.max_tokens || 32768)}">
           </div>
         </div>
         <div style="display:flex;gap:9px;align-items:center;margin-top:13px;flex-wrap:wrap">
@@ -3441,7 +3710,7 @@
     } else {
       body = `
         <div class="settings-about">
-          <div class="about-item"><span>应用版本</span><b>v${esc(S.app?.version || '0.3.0')} · 本地工作台</b></div>
+          <div class="about-item"><span>应用版本</span><b>v${esc(S.app?.version || '0.3.1')} · 本地工作台</b></div>
           <div class="about-item"><span>本地服务</span><b>http://127.0.0.1:${esc(String(S.app?.port || 8765))}</b></div>
           <div class="about-item full"><span>数据目录（配置 / 缓存 / 截图 / 导出）</span><b>${esc(S.app?.data_dir || '')}</b></div>
           <div class="about-item full"><span>安装目录</span><b>${esc(S.app?.base_dir || '')}</b></div>
@@ -3620,7 +3889,7 @@
           <button type="button" data-inv-tab="checklist" class="${tab === 'checklist' ? 'active' : ''}">${icon('clipboard')}核对清单${c.loaded ? `<span class="inv-tab-count">${c.unchecked > 0 ? `${c.unchecked} 待核对` : `${c.total} 项`}</span>` : ''}</button>
           <button type="button" data-inv-tab="ledger" class="${tab === 'ledger' ? 'active' : ''}">${icon('inventory')}库存台账<span class="inv-tab-count">${st.total_items}</span></button>
         </div>
-        <div class="inv-tabs-note">${tab === 'checklist' ? '打勾核对 → 登记本次用料 → 自动扣库存；缺料按起订量入库' : '库存按「名称 + 数值 + 厂家 + 规格 + 封装」精确匹配；负库存表示欠料'}</div>
+        <div class="inv-tabs-note">${tab === 'checklist' ? '打勾核对 → 登记本次用料 → 自动扣库存；缺料按起订量入库' : '名称列显示器件类型（按原名称 / 数值 / 封装识别）；负库存表示欠料'}</div>
       </div>`;
     const noticeHtml = S.ui.invNotice ? `<div class="notice ${invNoticeClass(S.ui.invNotice.tone)} inv-page-notice">${icon(S.ui.invNotice.tone === 'warn' || S.ui.invNotice.tone === 'error' ? 'alert' : (S.ui.invNotice.tone === 'ok' || S.ui.invNotice.tone === 'success' ? 'check' : 'info'))}<span>${esc(S.ui.invNotice.text || '')}</span><button type="button" class="icon-btn inv-notice-x" data-action="inv-notice-close" title="收起提示">${icon('x')}</button></div>` : '';
     root.innerHTML = `
@@ -3637,7 +3906,7 @@
             <button class="btn ghost" type="button" data-action="inv-export-ledger" ${st.total_items ? '' : 'disabled'} title="${st.total_items ? '导出库存台账 Excel（含变动流水）' : '台账为空'}">${icon('download')}导出库存表</button>
           </div>
         </div>
-        <div class="inv-stats">
+        <div class="inv-stats"${tab === 'ledger' ? ' style="display:none"' : ''}>
           <div class="stat-card">
             <div class="stat-ico copper">${icon('clipboard')}</div>
             <div class="stat-main"><div class="stat-value">${c.loaded ? `${c.checked} / ${c.total}` : '—'}${c.loaded ? '<small>项</small>' : ''}</div><div class="stat-label">核对进度</div><div class="stat-sub">${c.loaded ? `完成 ${c.percent}% · 未核对 ${c.unchecked} 项` : '尚未导入物料表'}</div></div>
@@ -3830,7 +4099,7 @@
     let out = items;
     if (tokens.length) {
       out = out.filter((it) => {
-        const hay = [it.name, it.value, it.mfr, it.spec, it.footprint, String(it.stock), it.stock_text].join(' ').toLowerCase();
+        const hay = [it.kind, it.display_name, it.name, it.value, it.mfr, it.spec, it.footprint, String(it.stock), it.stock_text].join(' ').toLowerCase();
         return tokens.every((t) => hay.includes(t));
       });
     }
@@ -3841,7 +4110,9 @@
       const rb = sb < 0 ? 0 : (sb === 0 ? 1 : 2);
       if (ra !== rb) return ra - rb;
       if (ra < 2 && sa !== sb) return sa - sb;
-      return collator.compare([a.name, a.value, a.spec, a.footprint].join(' '), [b.name, b.value, b.spec, b.footprint].join(' '));
+      const ka = a.kind || a.display_name || a.name || '';
+      const kb = b.kind || b.display_name || b.name || '';
+      return collator.compare([ka, a.value, a.spec, a.footprint].join(' '), [kb, b.value, b.spec, b.footprint].join(' '));
     });
     return out;
   }
@@ -3852,10 +4123,6 @@
     return `<div class="card inv-panel">
       <div class="inv-ledger-top">
         <div class="table-wrap inv-ledger-pills">
-          <span class="bom-pill">${icon('inventory')}共 <b>${st.total_items}</b> 种物料</span>
-          <span class="bom-pill">${icon('layers')}库存合计 <b>${esc(String(st.stock_sum_text ?? 0))}</b> 个</span>
-          <span class="bom-pill">${icon('alert')}欠料 <b>${st.short_count}</b> 项</span>
-          <span class="bom-pill">${icon('clock')}零库存 <b>${st.zero_count}</b> 项</span>
           <span class="bom-pill">${icon('refresh')}最近更新 <b style="font-weight:600;font-size:12px">${esc(l.updated || '—')}</b></span>
         </div>
         <div class="inv-toolbar-actions inv-ledger-actions">
@@ -3866,12 +4133,12 @@
         </div>
       </div>
       <div class="inv-toolbar">
-        <div class="search-box inv-search">${icon('search')}<input id="invLedgerSearch" type="search" value="${esc(S.ui.invLedgerQuery)}" placeholder="搜索台账：名称、数值、厂家、规格、封装…" spellcheck="false" autocomplete="off"></div>
+        <div class="search-box inv-search">${icon('search')}<input id="invLedgerSearch" type="search" value="${esc(S.ui.invLedgerQuery)}" placeholder="搜索台账：器件类型、型号、厂家、封装…" spellcheck="false" autocomplete="off"></div>
         <div class="spacer"></div>
-        <span class="inv-ledger-hint">${icon('info')}库存为负 = 欠料；双击一行可盘点修正库存、起订量与递增量</span>
+        <span class="inv-ledger-hint">${icon('info')}库存为负 = 欠料；双击一行可盘点修正库存</span>
       </div>
       <div id="invLedgerTableWrap">${invLedgerTableHtml()}</div>
-      <div class="bom-note">${icon('info')}<span>台账匹配键 = 名称 + 数值 + 厂家 + 规格型号 + 封装（完全一致才算同一物料）。起订量 / 递增量按嘉立创常见规则估算，可在编辑弹窗里手动改；修改后只影响后续登记与采购估算。</span></div>
+      <div class="bom-note">${icon('info')}<span>台账匹配键 = 原名称 + 数值 + 厂家 + 规格型号 + 封装（完全一致才算同一物料）；名称列显示器件类型。起订规则仍可在编辑弹窗里手动改，用于后续采购估算。</span></div>
     </div>`;
   }
   function invLedgerTableHtml() {
@@ -3887,25 +4154,24 @@
       const stock = Number(it.stock) || 0;
       const rowCls = stock < 0 ? 'inv-row-short' : (stock === 0 ? 'inv-row-zero' : '');
       const stockCls = stock < 0 ? 'neg' : (stock === 0 ? 'zero' : 'ok');
-      const badge = stock < 0 ? `<span class="badge red">欠料 ${fmtNum(-stock, 4)}</span>` : (stock === 0 ? '<span class="badge amber">零库存</span>' : '');
-      const ruleSub = it.moq_custom ? '自定义' : '自动估算';
+      const badge = stock < 0 ? `<span class="badge red">欠料 ${fmtNum(-stock, 4)}</span>` : (stock === 0 ? '<span class="badge amber">零库存</span>' : '<span class="badge green">充足</span>');
+      const kind = it.kind || it.display_name || it.name || '';
       return `<tr class="${rowCls}" data-inv-ledger-row="${it._idx}">
         <td class="mono inv-col-no">${i + 1}</td>
-        <td><div class="inv-name-main">${esc(it.name || '')}</div>${it.rule_note ? `<div class="inv-name-sub" title="${esc(it.rule_note)}">${esc(it.rule_note)}</div>` : ''}</td>
-        <td class="inv-cell-val">${esc(it.value || '')}</td>
-        <td>${esc(it.mfr || '')}</td>
+        <td><div class="inv-name-main" title="原名称：${esc(it.name || '')}">${esc(kind)}</div></td>
         <td class="inv-cell-spec" title="${esc(it.spec || '')}">${esc(it.spec || '')}</td>
         <td>${esc(it.footprint || '')}</td>
-        <td><div class="inv-stock-cell"><span class="inv-stock ${stockCls}">${fmtNum(stock, 4)}</span>${badge}</div><div class="inv-name-sub">${it.last ? '最近：' + esc(it.last) : ''}</div></td>
-        <td class="mono inv-cell-moq" title="${esc(it.rule_note || '')}">${esc(String(it.moq))} / ${esc(String(it.step))}<div class="inv-name-sub">${ruleSub}</div></td>
+        <td>${esc(it.mfr || '')}</td>
+        <td><div class="inv-stock-cell"><span class="inv-stock ${stockCls}">${fmtNum(stock, 4)}</span>${badge}</div></td>
+        <td class="inv-last-cell">${it.last ? esc(it.last) : '—'}</td>
         <td class="inv-col-op"><div class="inv-op-btns">
-          <button type="button" class="icon-btn inv-row-btn" data-action="inv-ledger-edit" data-idx="${it._idx}" title="调整库存 / 起订量 / 递增量">${icon('edit')}</button>
+          <button type="button" class="icon-btn inv-row-btn" data-action="inv-ledger-edit" data-idx="${it._idx}" title="调整库存 / 采购规则">${icon('edit')}</button>
           <button type="button" class="icon-btn inv-row-btn danger" data-action="inv-ledger-delete" data-idx="${it._idx}" title="从台账删除">${icon('trash')}</button>
         </div></td>
       </tr>`;
     }).join('');
     return `<div class="table-wrap inv-table-wrap"><table class="data-table inv-table inv-ledger-table">
-      <thead><tr><th class="inv-col-no">序号</th><th>名称（器件类型）</th><th>数值</th><th>厂家</th><th>规格型号</th><th>封装</th><th>库存 / 状态</th><th>起订 / 递增</th><th class="inv-col-op">操作</th></tr></thead>
+      <thead><tr><th class="inv-col-no">序号</th><th>名称（器件类型）</th><th>规格型号</th><th>封装</th><th>厂家</th><th>库存状态</th><th>最近更新</th><th class="inv-col-op">操作</th></tr></thead>
       <tbody>${body}</tbody></table></div>`;
   }
   function renderInvLedgerTable() {
@@ -4509,12 +4775,19 @@
     const st = S.ui.invEdit;
     if (!root || S.ui.modal?.type !== 'inv-edit' || !st) return;
     const it = st.item;
-    const meta = [it.name, it.value, it.mfr, it.spec, it.footprint].filter(Boolean).map(esc).join(' · ');
+    const kind = it.kind || it.display_name || it.name || '';
+    const metaBits = [];
+    if (it.name && it.name !== kind) metaBits.push(`原名称 ${it.name}`);
+    if (it.value && it.value !== it.name) metaBits.push(`数值 ${it.value}`);
+    if (it.mfr) metaBits.push(it.mfr);
+    if (it.spec) metaBits.push(it.spec);
+    if (it.footprint) metaBits.push(it.footprint);
+    const meta = metaBits.map(esc).join(' · ');
     const curStock = Number(it.stock) || 0;
-    const sub = `${meta}`;
+    const sub = meta || '—';
     const body = `<div class="inv-edit-item">
-        <div class="inv-edit-item-head"><strong>${esc(it.name || '')}</strong><span class="inv-stock ${curStock < 0 ? 'neg' : (curStock === 0 ? 'zero' : 'ok')}">当前库存 ${fmtNum(curStock, 4)}</span></div>
-        <div class="inv-edit-meta">${[it.value, it.mfr, it.spec, it.footprint].filter(Boolean).map(esc).join(' · ') || '—'}</div>
+        <div class="inv-edit-item-head"><strong>${esc(kind)}</strong><span class="inv-stock ${curStock < 0 ? 'neg' : (curStock === 0 ? 'zero' : 'ok')}">当前库存 ${fmtNum(curStock, 4)}</span></div>
+        <div class="inv-edit-meta">${meta || '—'}</div>
       </div>
       <div class="form-grid inv-edit-grid">
         <div class="field"><label>库存数量 <small>可为负数（欠料）或小数</small></label><input class="input" id="invEditStock" type="number" step="any" value="${esc(String(st.stock))}" ${st.busy ? 'disabled' : ''}><div class="hint">手动盘点修正库存，变动会写入一条「手动调整」流水。</div></div>
@@ -4523,7 +4796,7 @@
       </div>
       ${st.error ? `<div class="notice danger" style="margin-top:12px">${icon('alert')}<span>${esc(st.error)}</span></div>` : ''}`;
     const foot = `<button class="btn ghost" type="button" data-inv-dismiss ${st.busy ? 'disabled' : ''}>取消</button><button class="btn primary" type="button" data-action="inv-ledger-edit-save" ${st.busy ? 'disabled' : ''}>${st.busy ? '保存中…' : `${icon('check')}保存`}</button>`;
-    root.innerHTML = invModalShell({ cls: 'inv-edit-modal', title: '调整库存 / 起订规则', iconName: 'edit', sub, body, foot, footNote: '只影响库存台账与后续的用料 / 采购估算，不会改动 BOM 清单', dismissible: !st.busy });
+    root.innerHTML = invModalShell({ cls: 'inv-edit-modal', title: '调整库存 / 采购规则', iconName: 'edit', sub, body, foot, footNote: '只影响库存台账与后续的用料 / 采购估算，不会改动 BOM 清单', dismissible: !st.busy });
   }
   async function invEditSave() {
     const st = S.ui.invEdit;
@@ -4834,6 +5107,7 @@
       case 'refresh-jlc': refreshJlc({ toastOnDone: true }); break;
       case 'open-projects': openProjectPicker(); break;
       case 'open-settings-ai': openSettings('ai'); break;
+      case 'refresh-balance': refreshBalance(true); break;
       case 'ai-review': goBoardThenChat(PROMPTS.review); break;
       case 'ai-prompt': goBoardThenChat(el.dataset.prompt || ''); break;
       case 'layers-all-on':
@@ -5282,6 +5556,8 @@
       }
       // 首次进入：如果 URL 没有 hash 且没有历史记忆，优先总览；其余情况沿用记忆
       setView(initView, { save: false });
+      refreshBalance();
+      setInterval(() => { refreshBalance(); }, 300000);
       refreshJlc().catch(() => {});
       setInterval(() => { if (S.view === 'connect' && !S.ui.syncing && !S.ui.modal) refreshJlc().catch(() => {}); }, 15000);
     } catch (err) {

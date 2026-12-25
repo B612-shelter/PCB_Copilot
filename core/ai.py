@@ -196,6 +196,19 @@ def _models_url(base: str) -> str:
     return b + "/models"
 
 
+def _balance_url(base: str) -> str:
+    """DeepSeek 余额接口位于站点根路径 /user/balance（不在 /v1 下）。"""
+    b = (base or "").strip().rstrip("/")
+    if b.endswith("/chat/completions"):
+        b = b[: -len("/chat/completions")]
+    low = b.lower()
+    if low.endswith("/v1"):
+        b = b[:-3]
+    elif "/v1/" in low:
+        b = b[: low.rfind("/v1/")]
+    return b.rstrip("/") + "/user/balance"
+
+
 def _headers(api_key: str) -> dict[str, str]:
     h = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
     if api_key:
@@ -518,6 +531,85 @@ def list_models(settings: dict[str, Any], timeout: float = 20.0) -> list[str]:
     return ids[:300]
 
 
+def _to_float(value: Any) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def fetch_balance(settings: dict[str, Any], timeout: float = 20.0) -> dict[str, Any]:
+    """查询 AI 服务商账户余额。目前适配 DeepSeek 官方 /user/balance 接口。"""
+    ai = settings.get("ai", {})
+    provider = str(ai.get("provider") or "deepseek").strip().lower()
+    base = str(ai.get("base_url") or "").strip()
+    key = str(ai.get("api_key") or "").strip()
+    if not base:
+        raise AiError("尚未填写 AI 接口地址（Base URL），无法查询余额。", code="CONFIG")
+    if provider not in ("deepseek", "custom") and "deepseek" not in base.lower():
+        raise AiError(
+            "当前 AI 服务商暂不支持余额自动查询。",
+            status=404,
+            code="BALANCE_UNSUPPORTED",
+            hint="目前余额卡片支持 DeepSeek 官方接口；其他服务商请前往其控制台查看余额。",
+        )
+    url = _balance_url(base)
+    headers = {"Authorization": f"Bearer {key}", "Accept": "application/json"} if key else {"Accept": "application/json"}
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    try:
+        with _open(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+    except AiError as ex:
+        if ex.status in (404, 405):
+            raise AiError(
+                "当前 AI 服务商未提供余额查询接口。",
+                status=ex.status,
+                code="BALANCE_UNSUPPORTED",
+                detail=ex.detail,
+                hint="目前余额卡片支持 DeepSeek 官方接口；其他服务商请前往其控制台查看余额。",
+            ) from ex
+        raise
+    try:
+        obj = json.loads(raw)
+    except Exception as ex:
+        raise AiError("余额接口返回格式异常。", code="BAD_RESPONSE", detail=raw[:300]) from ex
+    if not isinstance(obj, dict):
+        raise AiError("余额接口返回格式异常。", code="BAD_RESPONSE", detail=raw[:300])
+    infos = obj.get("balance_infos")
+    if not isinstance(infos, list) or not infos:
+        data = obj.get("data")
+        if isinstance(data, dict):
+            if "total_balance" in data:
+                infos = [data]
+            elif isinstance(data.get("balance_infos"), list):
+                infos = data["balance_infos"]
+    if not isinstance(infos, list) or not infos:
+        raise AiError("余额接口没有返回可用的余额信息。", code="BAD_RESPONSE", detail=raw[:300])
+    chosen: dict[str, Any] = {}
+    for it in infos:
+        if isinstance(it, dict) and str(it.get("currency") or "").upper() == "CNY":
+            chosen = it
+            break
+    if not chosen:
+        chosen = infos[0] if isinstance(infos[0], dict) else {}
+    raw_available = obj.get("is_available", True)
+    if isinstance(raw_available, bool):
+        available = raw_available
+    else:
+        available = str(raw_available).strip().lower() not in ("0", "false", "no", "none", "")
+    total = round(_to_float(chosen.get("total_balance")), 4)
+    return {
+        "provider": provider,
+        "currency": str(chosen.get("currency") or "CNY").upper(),
+        "total": total,
+        "granted": round(_to_float(chosen.get("granted_balance")), 4),
+        "topped_up": round(_to_float(chosen.get("topped_up_balance")), 4),
+        "is_available": available,
+        "fetched_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "source": "deepseek:/user/balance",
+    }
+
+
 # ---------------------------------------------------------------------------
 # 流式对话
 # ---------------------------------------------------------------------------
@@ -562,8 +654,11 @@ def _stream_once(settings: dict[str, Any], payload: dict[str, Any], emit: Callab
                 msg = err.get("message") if isinstance(err, dict) else str(err)
                 raise AiError(f"AI 服务返回错误：{msg}", code="UPSTREAM", detail=raw[:400])
             choices = (obj or {}).get("choices") or []
+            finish_reason = "stop"
             if choices:
-                msg = choices[0].get("message") or {}
+                choice0 = choices[0] or {}
+                finish_reason = str(choice0.get("finish_reason") or "stop")
+                msg = choice0.get("message") or {}
                 text = _content_to_text(msg.get("content"))
                 if text:
                     content_parts.append(text)
@@ -576,7 +671,7 @@ def _stream_once(settings: dict[str, Any], payload: dict[str, Any], emit: Callab
                     fn = tc.get("function") or {}
                     tool_calls[idx] = {"id": tc.get("id") or f"call_{idx}", "name": fn.get("name") or "", "arguments": fn.get("arguments") or ""}
             return {"content": "".join(content_parts), "reasoning": "".join(reasoning_parts),
-                    "tool_calls": [tool_calls[i] for i in sorted(tool_calls)], "finish_reason": "stop"}
+                    "tool_calls": [tool_calls[i] for i in sorted(tool_calls)], "finish_reason": finish_reason}
 
         # SSE 流
         for raw_line in resp:
@@ -667,8 +762,10 @@ def _stream_with_adapt(settings: dict[str, Any], base_payload: dict[str, Any], e
             low = (ex.message + " " + ex.detail).lower()
             changed = False
             if "max_tokens" in low and "max_completion_tokens" in low and "max_tokens" in payload:
-                payload.pop("max_tokens", None)
-                payload["max_completion_tokens"] = settings["ai"].get("max_tokens", 2048)
+                mt = payload.pop("max_tokens", None)
+                if mt is None:
+                    mt = int(settings["ai"].get("max_tokens") or 32768)
+                payload["max_completion_tokens"] = mt
                 changed = True
             elif "temperature" in low and "temperature" in payload:
                 payload.pop("temperature", None)
@@ -702,6 +799,19 @@ def run_agent_chat(
         emit({"type": "error", "message": "AI 配置不完整：请填写 Base URL 与模型名称。", "hint": "打开右上角设置，或前往“连接”页配置 AI 接口。"})
         return
 
+    try:
+        configured_max = int(ai.get("max_tokens") or 32768)
+    except (TypeError, ValueError):
+        configured_max = 32768
+    configured_max = max(128, min(configured_max, 393216))
+    model_low = model.lower()
+    provider_low = str(ai.get("provider") or "").lower()
+    reasoning_like = provider_low == "deepseek" or any(
+        k in model_low for k in ("reasoner", "reasoning", "thinking", "flash", "r1", "o1", "o3", "o4")
+    )
+    # 思考型模型的推理 token 也计入 max_tokens；旧配置 ≤2048 时还没写正文就会被截断，这里给出最低 16384 的保护。
+    max_tokens = 16384 if (reasoning_like and configured_max <= 2048) else configured_max
+
     system = SYSTEM_PROMPT + "\n\n当前板图上下文（由本地工作台实时注入）：\n" + build_board_context(snapshot)
     history = _clean_messages_for_api(messages)
     if not history:
@@ -719,7 +829,7 @@ def run_agent_chat(
             "messages": api_messages,
             "stream": True,
             "temperature": float(ai.get("temperature", 0.3) if ai.get("temperature") is not None else 0.3),
-            "max_tokens": int(ai.get("max_tokens") or 2048),
+            "max_tokens": max_tokens,
         }
         if use_tools:
             payload["tools"] = TOOLS
@@ -732,13 +842,41 @@ def run_agent_chat(
                 emit({"type": "status", "text": "当前模型不支持工具调用，已切换为纯文本分析。"})
                 continue
             raise
-        content = result["content"]
+        content = result["content"] or ""
         if content:
             full_text_parts.append(content)
         calls = result["tool_calls"]
+        finish = str(result.get("finish_reason") or "")
+        if finish == "length":
+            if calls:
+                note = (
+                    f"\n\n（输出达到最大输出上限 max_tokens={max_tokens}，工具调用参数被截断，已取消本次工具执行。"
+                    "请到「设置 → AI 接口」把「最大输出 tokens」调大后重试。）"
+                )
+                emit({"type": "delta", "text": note})
+                full_text_parts.append(note)
+                break
+            if not "".join(full_text_parts).strip():
+                msg = (
+                    f"模型的思考过程用完了本次输出上限（max_tokens={max_tokens}），还没来得及输出正文。"
+                    "请到「设置 → AI 接口」把「最大输出 tokens」调到 16384 或更高后重试，或换用非思考型模型。"
+                )
+                emit({"type": "delta", "text": msg})
+                full_text_parts.append(msg)
+                break
+            note = (
+                f"\n\n（输出已达到最大输出上限 max_tokens={max_tokens}，以上内容可能被截断；"
+                "可在「设置 → AI 接口」调大「最大输出 tokens」。）"
+            )
+            emit({"type": "delta", "text": note})
+            full_text_parts.append(note)
+            break
         if not calls:
             if not "".join(full_text_parts).strip():
-                msg = "模型没有返回文本内容。可以尝试重新发送，或换用支持对话的模型。"
+                msg = (
+                    "模型没有返回文本内容，也没有调用工具。可以尝试重新发送，"
+                    "或在「设置 → AI 接口」中检查模型名称与最大输出 tokens（建议 16384 以上）。"
+                )
                 emit({"type": "delta", "text": msg})
                 full_text_parts.append(msg)
             break

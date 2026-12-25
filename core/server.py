@@ -22,6 +22,7 @@ from typing import Any
 
 from .ai import (
     AiError,
+    fetch_balance,
     list_models,
     run_agent_chat,
     test_connection,
@@ -306,7 +307,7 @@ class AppContext:
                     pass
             if "max_tokens" in ai_in and ai_in["max_tokens"] is not None:
                 try:
-                    ai["max_tokens"] = max(128, min(32768, int(ai_in["max_tokens"])))
+                    ai["max_tokens"] = max(128, min(393216, int(ai_in["max_tokens"])))
                 except Exception:
                     pass
             if "api_key" in ai_in and isinstance(ai_in["api_key"], str):
@@ -354,7 +355,7 @@ class AppContext:
                 pass
         if "max_tokens" in ai_in and ai_in["max_tokens"] is not None:
             try:
-                ai["max_tokens"] = int(ai_in["max_tokens"])
+                ai["max_tokens"] = max(128, min(393216, int(ai_in["max_tokens"])))
             except Exception:
                 pass
         if isinstance(ai_in.get("api_key"), str) and ai_in["api_key"].strip() and "••" not in ai_in["api_key"]:
@@ -1416,6 +1417,15 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/settings":
                 self._json({"ok": True, "settings": self.ctx.public_settings()})
+                return
+            if path == "/api/ai/balance":
+                try:
+                    balance = fetch_balance(self.ctx.settings)
+                    self._json({"ok": True, "balance": balance})
+                except AiError as ex:
+                    self._json({"ok": False, "error": {"message": ex.message, "code": ex.code, "detail": ex.detail, "hint": ex.hint}})
+                except Exception as ex:
+                    self._json({"ok": False, "error": {"message": f"余额查询失败：{ex}", "code": "BALANCE_FAILED"}})
                 return
             if path == "/api/board":
                 self._json({"ok": True, **self.ctx.board_payload()})

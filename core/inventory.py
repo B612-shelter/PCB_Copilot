@@ -1022,6 +1022,118 @@ def usage_status(exists, before, need) -> str:
     return "有库存"
 
 
+def guess_device_kind(name="", value="", mfr="", spec="", footprint="") -> str:
+    """按原名称 / 数值 / 型号 / 封装推断「器件类型」，仅用于台账名称列展示。
+    不会改动 name 本身，库存匹配仍按原名称 + 数值 + 厂家 + 规格 + 封装。"""
+    n = str(name or "").strip()
+    v = str(value or "").strip()
+    sp = str(spec or "").strip()
+    fp = str(footprint or "").strip()
+    nb, vb, sb, fb = n.lower(), v.lower(), sp.lower(), fp.lower()
+    text = " ".join((nb, vb, sb))
+    fp0 = re.split(r"[_\-\s]", fb)[0] if fb else ""
+
+    # 0) 五金 / 结构件
+    if any(w in n for w in ("螺丝", "螺钉")):
+        return "螺丝"
+    if "螺母" in n:
+        return "螺母"
+    if any(w in n for w in ("铜柱", "螺柱")):
+        return "铜柱"
+    if "垫片" in n:
+        return "垫片"
+    # 1) 排针 / 排母
+    if "排母" in n:
+        return "排母"
+    if ("排针" in n or "排座" in n or fp0 in ("hdr", "pin", "pinheader")
+            or re.match(r"^(pz254|pz2\.54|ph2\.54|xh2\.54|zh2\.54|hdr)", sb)):
+        return "排针"
+    # 2) Type-C / USB / 接线端子 / 其他连接器
+    if "type-c" in text or "type c" in text or fp0.startswith("type-c"):
+        return "Type-C连接器"
+    if "usb" in text or fp0.startswith("usb") or "microusb" in text:
+        return "USB连接器"
+    if ("端子" in n or re.match(r"^(wj|kf|ht|dg)\d", nb) or "terminal" in sb):
+        return "接线端子"
+    if (any(w in n for w in ("连接器", "接插件", "插座", "针座", "接口"))
+            or fp0.startswith(("conn", "micro"))):
+        return "连接器"
+    # 3) 电感 / 磁珠（先于电阻电容，按 IND 封装或 uH/nH 数值识别）
+    if ("电感" in n or fp0 in ("ind", "inductor") or fp0.startswith("ind-")
+            or re.search(r"\d+(?:\.\d+)?\s*[nµu]h(?![a-z])", text)):
+        return "功率电感"
+    if "磁珠" in n or "bead" in sb:
+        return "磁珠"
+    # 4) 电容
+    if any(w in n for w in ("电解", "钽")) or "elec" in fb:
+        return "铝电解电容" if "电解" in n else "钽电容"
+    if ("电容" in n or re.match(r"^c\d{3,4}$", fp0)
+            or re.search(r"\d+(?:\.\d+)?\s*[pnuµ]f(?![a-z])", text)):
+        return "贴片电容(MLCC)" if re.match(r"^c\d{3,4}$", fp0) else "电容"
+    # 5) 电阻
+    if ("电阻" in n or re.match(r"^r\d{3,4}$", fp0)
+            or re.search(r"\d+(?:\.\d+)?\s*[kmr]?\s*(?:ω|ohm|欧)", text)
+            or re.match(r"^\d{4}w\d", sb)):
+        return "贴片电阻"
+    # 6) 二极管
+    is_diode = (fp0 in ("sod", "sma", "smb", "smc", "melf", "do")
+                or any(w in text for w in ("二极管", "稳压管", "tvs"))
+                or bool(re.search(r"(?:^|\s)(?:1n\d|ss\d|sk\d|sb\d|bat\d|mbr\d|sm[abs]j|smcj|us1|es1|rs1|m7|sm400)", text)))
+    if is_diode:
+        if any(w in text for w in ("tvs", "smbj", "smcj")):
+            return "TVS二极管"
+        if re.search(r"(?:^|\s)(?:ss\d|sk\d|sb\d|mbr\d)", text):
+            return "肖特基二极管"
+        if re.search(r"(?:^|\s)(?:1n\d|bat\d)", text):
+            return "开关二极管"
+        if "稳压" in n:
+            return "稳压二极管"
+        return "二极管"
+    # 7) MOS 管 / 三极管
+    if ("mos" in text or any(w in n for w in ("场效应", "mos管"))
+            or re.search(r"(?:^|\s)(?:ao\d{4}|si\d{4}|irf|irl|bss\d|mmbt)", text)):
+        return "MOS管"
+    if ("三极管" in n or "晶体管" in n
+            or re.search(r"(?:^|\s)(?:2n\d{3,4}|bc8\d|ss?8050|ss?8550|tip\d)", text)):
+        return "三极管"
+    # 8) LED / 晶振 / 按键开关 / 保险丝 / 蜂鸣器 / 继电器
+    if "led" in nb or "led" in sb or fp0.startswith("led"):
+        return "LED"
+    if (any(w in n for w in ("晶振", "谐振", "晶体"))
+            or fp0.startswith(("xtal", "crystal", "hc-49", "osc"))
+            or re.match(r"^\d+(?:\.\d+)?\s*[mk]?hz$", vb)):
+        return "晶振"
+    if (any(w in n for w in ("按键", "轻触", "开关", "拨动", "拨码"))
+            or fp0 in ("sw", "key", "tact", "button")):
+        return "按键开关"
+    if any(w in n for w in ("保险丝", "自恢复")) or fp0 == "fuse":
+        return "保险丝"
+    if "蜂鸣器" in n:
+        return "蜂鸣器"
+    if "继电器" in n:
+        return "继电器"
+    # 9) 芯片 / 电源
+    if any(w in text for w in ("mp4560", "mp45", "lm2596", "tps54", "dc-dc", "buck", "降压")):
+        return "DC-DC电源芯片"
+    if any(w in text for w in ("ldo", "ams1117", "lm78", "ht78")):
+        return "线性稳压器(LDO)"
+    if any(w in n for w in ("芯片", "稳压", "运放", "比较器", "驱动", "存储")) or fp0.startswith(
+            ("soic", "sop", "ssop", "msop", "tssop", "qfp", "lqfp", "tqfp", "qfn", "dfn",
+             "dip", "sot-223", "sot-89", "to-252", "to-263", "to-220")):
+        return "芯片"
+    if any(w in n for w in ("单片机", "模块", "mcu")) or "stm32" in sb or "esp32" in sb:
+        return "模块"
+    return n or "其他器件"
+
+
+def ledger_kind(rec) -> str:
+    """库存台账记录显示用的器件类型：优先用已保存的 kind，否则按记录字段本地推断。"""
+    rec = rec or {}
+    return (str(rec.get("kind") or "").strip()
+            or guess_device_kind(rec.get("name", ""), rec.get("value", ""), rec.get("mfr", ""),
+                                 rec.get("spec", ""), rec.get("footprint", "")))
+
+
 def guess_purchase_rule(name, value="", footprint="", spec=""):
     """按嘉立创商城常见商品页的最小起订量给默认值，返回 (起订量, 递增量, 依据)。"""
     n = str(name or "").strip()
@@ -1111,10 +1223,12 @@ def suggest_buy(need, stock, moq, step, use_stock=True) -> int:
     return moq + k * step
 
 
-def new_ledger_record(key, name, value, mfr, spec, footprint) -> dict:
+def new_ledger_record(key, name, value, mfr, spec, footprint, kind="") -> dict:
     moq, step, why = guess_purchase_rule(name, value, footprint, spec)
+    kind = str(kind or "").strip() or guess_device_kind(name, value, mfr, spec, footprint)
     return {
-        "key": key, "name": str(name or "").strip(), "value": str(value or "").strip(),
+        "key": key, "name": str(name or "").strip(), "kind": kind,
+        "value": str(value or "").strip(),
         "mfr": str(mfr or "").strip(), "spec": str(spec or "").strip(),
         "footprint": str(footprint or "").strip(),
         "stock": 0, "moq": moq, "step": step, "moq_custom": False, "rule_note": why,
@@ -1142,7 +1256,9 @@ def load_ledger(path: str) -> dict:
                 continue
             seen.add(key)
             base = new_ledger_record(key, name, rec.get("value", ""), rec.get("mfr", ""),
-                                     rec.get("spec", ""), rec.get("footprint", ""))
+                                     rec.get("spec", ""), rec.get("footprint", ""),
+                                     kind=rec.get("kind", ""))
+            base["kind"] = str(rec.get("kind") or "").strip() or ledger_kind(base)
             base["stock"] = to_num(rec.get("stock", 0))
             base["bought"] = to_num(rec.get("bought", 0))
             base["used"] = to_num(rec.get("used", 0))
@@ -1186,11 +1302,15 @@ def aggregate_usage(items, sets=1):
     for it in items:
         k = item_inv_key(it)
         rec = agg.get(k)
+        kind = str(getattr(it, "kind", "") or "").strip()
         if rec is None:
             rec = {"key": k, "name": it.name, "value": it.value, "mfr": it.mfr,
-                   "spec": it.spec, "footprint": it.footprint, "per_set": 0, "rows": 0}
+                   "spec": it.spec, "footprint": it.footprint, "kind": kind,
+                   "per_set": 0, "rows": 0}
             agg[k] = rec
             order.append(k)
+        elif kind and not rec.get("kind"):
+            rec["kind"] = kind
         rec["per_set"] = to_num(rec["per_set"] + to_num(it.qty, 1))
         rec["rows"] += 1
     out = []
@@ -1234,9 +1354,12 @@ def apply_usage(ledger, items, sets, bom_name="", auto_buy=True, use_stock=True)
         rec = idx.get(g["key"])
         exists = rec is not None
         if rec is None:
-            rec = new_ledger_record(g["key"], g["name"], g["value"], g["mfr"], g["spec"], g["footprint"])
+            rec = new_ledger_record(g["key"], g["name"], g["value"], g["mfr"], g["spec"],
+                                    g["footprint"], kind=g.get("kind", ""))
             ledger["items"].append(rec)
             idx[g["key"]] = rec
+        elif g.get("kind") and rec.get("kind") != g["kind"]:
+            rec["kind"] = g["kind"]
         elif not rec.get("mfr") and g.get("mfr"):
             rec["mfr"] = g["mfr"]
         before = to_num(rec.get("stock", 0))
@@ -1311,9 +1434,12 @@ def apply_purchase(ledger, items, sets, bom_name="", use_stock=True):
     for g in aggregate_usage(items, sets):
         rec = idx.get(g["key"])
         if rec is None:
-            rec = new_ledger_record(g["key"], g["name"], g["value"], g["mfr"], g["spec"], g["footprint"])
+            rec = new_ledger_record(g["key"], g["name"], g["value"], g["mfr"], g["spec"],
+                                    g["footprint"], kind=g.get("kind", ""))
             ledger["items"].append(rec)
             idx[g["key"]] = rec
+        elif g.get("kind") and rec.get("kind") != g["kind"]:
+            rec["kind"] = g["kind"]
         elif not rec.get("mfr") and g.get("mfr"):
             rec["mfr"] = g["mfr"]
         before = to_num(rec.get("stock", 0))
@@ -1381,8 +1507,8 @@ def adjust_ledger_item(ledger, key, stock=None, moq=None, step=None, note="手�
 # ----------------------------------------------------------------------------
 EXPORT_HEADERS = ["序号", "核对", "名称", "数值", "厂家", "规格型号", "封装", "数量", "核对时间"]
 EXPORT_WIDTHS = [6, 7, 22, 16, 24, 32, 16, 8, 18]
-LEDGER_EXPORT_HEADERS = ["序号", "名称", "数值", "厂家", "规格型号", "封装", "库存"]
-LEDGER_EXPORT_WIDTHS = [6, 18, 14, 24, 30, 18, 9]
+LEDGER_EXPORT_HEADERS = ["序号", "名称（器件类型）", "规格型号", "封装", "厂家", "库存", "状态", "最近更新"]
+LEDGER_EXPORT_WIDTHS = [6, 22, 32, 18, 24, 9, 12, 20]
 
 
 def _import_openpyxl():
@@ -1503,13 +1629,8 @@ def export_ledger_xlsx(path: str, ledger) -> None:
     c.alignment = Alignment(horizontal="center", vertical="center")
     ws.row_dimensions[1].height = 30
     recs = ledger.get("items", [])
-    n_short = sum(1 for r in recs if to_num(r.get("stock", 0)) < 0)
-    stock_sum = sum(to_num(r.get("stock", 0)) for r in recs)
     ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=ncol)
-    c = ws.cell(row=2, column=1,
-                value="共 %d 种物料 · 库存合计 %s 个%s    导出时间：%s" % (
-                    len(recs), fmt_qty(stock_sum),
-                    (" · 欠料 %d 项" % n_short) if n_short else "", now_str()))
+    c = ws.cell(row=2, column=1, value="导出时间：%s" % now_str())
     c.font = Font(name="微软雅黑", size=9, color="60707A")
     c.alignment = Alignment(horizontal="left", vertical="center")
     thin = Side(style="thin", color="D5DFD9")
@@ -1525,14 +1646,14 @@ def export_ledger_xlsx(path: str, ledger) -> None:
     row = 4
     for idx, r in enumerate(recs, 1):
         stock = to_num(r.get("stock", 0))
-        vals = [idx, r.get("name", ""), r.get("value", ""), r.get("mfr", ""), r.get("spec", ""),
-                r.get("footprint", ""), fmt_qty(stock)]
+        vals = [idx, ledger_kind(r), r.get("spec", ""), r.get("footprint", ""), r.get("mfr", ""),
+                fmt_qty(stock), stock_status(stock), r.get("last", "")]
         for i, v in enumerate(vals, 1):
             c = ws.cell(row=row, column=i, value=v)
-            color = "B03A2E" if (i == 7 and stock < 0) else "333333"
-            c.font = Font(name="微软雅黑", size=10, color=color, bold=(i == 7 and stock < 0))
+            color = "B03A2E" if (i == 6 and stock < 0) else "333333"
+            c.font = Font(name="微软雅黑", size=10, color=color, bold=(i == 6 and stock < 0))
             c.border = border
-            if i in (1, 7):
+            if i in (1, 6, 7):
                 c.alignment = Alignment(horizontal="center", vertical="center")
             else:
                 c.alignment = Alignment(horizontal="left", vertical="center")
@@ -1540,7 +1661,7 @@ def export_ledger_xlsx(path: str, ledger) -> None:
         row += 1
     ws.freeze_panes = "A4"
     try:
-        ws.auto_filter.ref = "A3:G%d" % max(3, row - 1)
+        ws.auto_filter.ref = "A3:H%d" % max(3, row - 1)
     except Exception:
         pass
     try:
@@ -1739,7 +1860,8 @@ class InventoryService:
         for r in recs:
             stock = to_num(r.get("stock", 0))
             ledger_items.append({
-                "key": r.get("key", ""), "name": r.get("name", ""), "value": r.get("value", ""),
+                "key": r.get("key", ""), "name": r.get("name", ""), "kind": ledger_kind(r),
+                "display_name": ledger_kind(r), "value": r.get("value", ""),
                 "mfr": r.get("mfr", ""), "spec": r.get("spec", ""), "footprint": r.get("footprint", ""),
                 "stock": stock, "stock_text": stock_status(stock),
                 "moq": to_num(r.get("moq", 1)) or 1, "step": to_num(r.get("step", 1)) or 1,
