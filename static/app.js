@@ -61,6 +61,53 @@
     return NET_FALLBACK[hashStr(n) % NET_FALLBACK.length];
   };
 
+  // ---------- 铺铜配色 / 图例 ----------
+  const POUR_PALETTES = {
+    1: ['#ff6b4a', '#ffa53d', '#ff5e8a', '#ff8b5c', '#f97316', '#fb7185'],
+    2: ['#4b8bff', '#3ec7e8', '#7b7cff', '#4d9fff', '#38bdf8', '#818cf8'],
+    other: ['#22d3ee', '#34d399', '#a78bfa', '#f59e0b', '#f472b6'],
+  };
+  const hexToRgba = (hex, alpha) => {
+    const h = String(hex || '').replace('#', '');
+    const full = h.length === 3 ? h.split('').map((c) => c + c).join('') : h;
+    if (!/^[0-9a-fA-F]{6}$/.test(full)) return `rgba(148,163,184,${alpha})`;
+    const n = parseInt(full, 16);
+    return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;
+  };
+  const pourLayerLabel = (layer) => {
+    const id = Number(layer);
+    if (id === 1) return '顶层';
+    if (id === 2) return '底层';
+    if (id >= 15) return `内层 ${id - 14}`;
+    return `层 ${id}`;
+  };
+  const pourColor = (layer, idx) => {
+    const id = Number(layer);
+    const pal = POUR_PALETTES[id] || POUR_PALETTES.other;
+    return pal[((idx % pal.length) + pal.length) % pal.length];
+  };
+  const pourBlocksOf = (snap) => {
+    const blocks = [];
+    const seqByLayer = new Map();
+    for (const p of (snap?.pours || [])) {
+      const fills = Array.isArray(p.fills) ? p.fills : [];
+      const layer = Number(p.layer || 1);
+      for (const f of fills) {
+        if (!f || !Array.isArray(f.rings) || !f.rings.length) continue;
+        const idx = seqByLayer.get(layer) || 0;
+        seqByLayer.set(layer, idx + 1);
+        blocks.push({
+          layer, idx, color: pourColor(layer, idx),
+          net: p.net || '', pourName: p.name || '', pourId: p.id || '',
+          fillId: f.id || '', area: Number(f.area_mm2 || 0),
+          fillCount: fills.length,
+        });
+      }
+    }
+    blocks.sort((a, b) => (a.layer - b.layer) || (a.idx - b.idx));
+    return blocks;
+  };
+
   // ========================================================================
   // 全局状态
   // ========================================================================
@@ -503,6 +550,118 @@
       return p;
     }
 
+    // ---------- 铺铜绘制 ----------
+    _pourPath(rings) {
+      const p = new Path2D(), { s, ox, oy } = this.view;
+      for (const ring of rings || []) {
+        if (!Array.isArray(ring) || ring.length < 2) continue;
+        p.moveTo(ox + ring[0][0] * s, oy + ring[0][1] * s);
+        for (let i = 1; i < ring.length; i++) p.lineTo(ox + ring[i][0] * s, oy + ring[i][1] * s);
+        p.closePath();
+      }
+      return p;
+    }
+
+    _drawPours(ctx, snap, hiNet, L) {
+      this._pourLabels = [];
+      const pours = (snap.pours || []).filter((p) => p && Array.isArray(p.fills) && p.fills.some((f) => f && Array.isArray(f.rings) && f.rings.length));
+      if (!pours.length) return;
+      const { s } = this.view;
+      const outline = this._outlinePath();
+      const seqByLayer = new Map();
+      const sorted = pours.slice().sort((a, b) => Number(b.layer || 1) - Number(a.layer || 1));
+      ctx.save();
+      ctx.clip(outline);
+      // 底层先画、顶层后画：顶层铜皮会压住底层，隐藏顶层即可单独看底层
+      for (const p of sorted) {
+        const layer = Number(p.layer || 1);
+        if (L[String(layer)] === false) continue;
+        const onHi = !hiNet || p.net === hiNet;
+        const baseColor = layer === 1 ? '#ff8f6e' : layer === 2 ? '#7fb0ff' : (this._layerColor(layer) || '#22d3ee');
+        // 铺铜边框（分铜区范围）：虚线；实际填充之外的区域就是未铺铜/避让区
+        if (Array.isArray(p.zone_rings) && p.zone_rings.length) {
+          const zp = this._pourPath(p.zone_rings);
+          ctx.save();
+          ctx.globalAlpha = onHi ? 0.5 : 0.1;
+          ctx.strokeStyle = baseColor;
+          ctx.lineWidth = 1;
+          ctx.setLineDash([5, 4]);
+          ctx.stroke(zp);
+          ctx.restore();
+        }
+        for (const f of (p.fills || [])) {
+          if (!f || !Array.isArray(f.rings) || !f.rings.length) continue;
+          const blockIdx = seqByLayer.get(layer) || 0;
+          seqByLayer.set(layer, blockIdx + 1);
+          const color = pourColor(layer, blockIdx);
+          const path = this._pourPath(f.rings);
+          // 顶层更实、底层略透：默认俯视时顶层铜区颜色与图例一致，底层仅从顶层避让/未铺处透出；隐藏顶层即可看全底层
+          const fillAlpha = layer === 1 ? 0.8 : layer === 2 ? 0.5 : 0.4;
+          // 实心铜区：使用 nonzero 规则保留内部避让孔洞（孔洞显示为板底深色）
+          ctx.save();
+          ctx.globalAlpha = onHi ? fillAlpha : 0.08;
+          ctx.fillStyle = color;
+          ctx.fill(path, 'nonzero');
+          ctx.restore();
+          // 每块铜的边缘（含孔洞边缘）
+          ctx.save();
+          ctx.globalAlpha = onHi ? 0.95 : 0.22;
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1.25;
+          ctx.lineJoin = 'round';
+          ctx.stroke(path);
+          ctx.restore();
+          // 铜区标签（等走线/焊盘/丝印画完后再统一叠在最上层）
+          const bnd = f.bounds;
+          const bw = bnd ? (bnd.maxX - bnd.minX) * s : 0;
+          const bh = bnd ? (bnd.maxY - bnd.minY) * s : 0;
+          if (onHi && bw >= 44 && bh >= 16) {
+            const la = f.label_at || (bnd ? { x: (bnd.minX + bnd.maxX) / 2, y: (bnd.minY + bnd.maxY) / 2 } : null);
+            if (la) this._pourLabels.push({
+              x: la.x, y: la.y, layer, idx: blockIdx + 1, color,
+              text: `${pourLayerLabel(layer)}铜区 ${blockIdx + 1}`,
+              net: p.net || '', fillId: f.id || '', area: Number(f.area_mm2 || 0),
+            });
+          }
+        }
+      }
+      ctx.restore();
+    }
+
+    _drawPourLabels(ctx, W, H) {
+      const items = (this._pourLabels || []).slice().sort((a, b) => (a.layer - b.layer) || (a.idx - b.idx));
+      if (!items.length) return;
+      const { s, ox, oy } = this.view;
+      const boxes = [];
+      ctx.save();
+      ctx.textBaseline = 'middle';
+      ctx.font = `600 10px ${FONT_SANS}`;
+      for (const it of items) {
+        const px = ox + it.x * s, py = oy + it.y * s;
+        if (px < -40 || px > W + 40 || py < -30 || py > H + 30) continue;
+        const tw = ctx.measureText(it.text).width + 29;
+        const th = 20;
+        const baseX = px - tw / 2, baseY = py - th / 2;
+        let chosen = null;
+        for (const dy of [0, 25, -25, 50, -50, 75, -75]) {
+          const x = clamp(baseX, 8, Math.max(8, W - tw - 8));
+          const y = clamp(baseY + dy, 8, Math.max(8, H - th - 8));
+          const hit = boxes.some((b) => !(x + tw + 4 < b.x || x > b.x + b.w + 4 || y + th + 3 < b.y || y > b.y + b.h + 3));
+          if (!hit) { chosen = { x, y, w: tw, h: th }; break; }
+        }
+        if (!chosen) chosen = { x: clamp(baseX, 8, Math.max(8, W - tw - 8)), y: clamp(baseY, 8, Math.max(8, H - th - 8)), w: tw, h: th };
+        boxes.push(chosen);
+        ctx.beginPath(); ctx.roundRect(chosen.x, chosen.y, tw, th, 7);
+        ctx.fillStyle = 'rgba(5,12,24,0.86)'; ctx.fill();
+        ctx.strokeStyle = hexToRgba(it.color, 0.8); ctx.lineWidth = 1; ctx.stroke();
+        ctx.beginPath(); ctx.arc(chosen.x + 10, chosen.y + th / 2, 3.5, 0, PI2);
+        ctx.fillStyle = it.color; ctx.fill();
+        ctx.fillStyle = '#eef5ff';
+        ctx.fillText(it.text, chosen.x + 17, chosen.y + th / 2 + 0.5);
+      }
+      ctx.restore();
+    }
+
     _layerColor(id) {
       const l = (this.snap?.layers || []).find((x) => x.id === id);
       if (l && l.color) return l.color;
@@ -730,6 +889,9 @@
         ctx.restore();
       }
 
+      // ---------- 1.5 铺铜（实际填充 + 避让孔洞 + 分铜区边框） ----------
+      this._drawPours(ctx, snap, hiNet, L);
+
       // ---------- 2. 走线 ----------
       const tracks = snap.tracks || [];
       if (tracks.length) {
@@ -895,6 +1057,9 @@
           ctx.restore();
         }
       }
+
+      // ---------- 6.5 铺铜铜区标签 ----------
+      this._drawPourLabels(ctx, W, H);
 
       // ---------- 7. 悬停 / 选中 ----------
       if (hoverComp && hoverComp !== selComp) {
@@ -1629,18 +1794,18 @@
     const configured = !!ai.configured;
     const loading = !!b.loading;
     if (!configured) {
-      return `<div class="balance-card muted"><div class="balance-empty">${icon('key')}<span>尚未配置 AI 接口，配置后将在此显示 API 余额。</span></div><button class="btn ghost sm balance-config-btn" type="button" data-action="open-settings-ai">${icon('settings')}去配置</button></div>`;
+      return `<div class="balance-card compact muted"><div class="balance-empty">${icon('key')}<span>尚未配置 AI 接口，配置后显示余额。</span></div><button class="btn ghost sm balance-config-btn" type="button" data-action="open-settings-ai">${icon('settings')}去配置</button></div>`;
     }
     if (b.state === 'idle' || (loading && !b.data)) {
-      return `<div class="balance-card muted"><div class="balance-top"><span class="balance-amount balance-loading">查询中…</span></div><div class="balance-sub">正在向 ${esc(providerById(ai.provider).label)} 查询账户余额</div></div>`;
+      return `<div class="balance-card compact muted"><div class="balance-compact-row"><span class="balance-amount sm balance-loading">查询中…</span></div><div class="balance-sub">正在向 ${esc(providerById(ai.provider).label)} 查询余额</div></div>`;
     }
     if (b.state === 'unsupported') {
-      return `<div class="balance-card muted"><div class="balance-top"><span class="balance-amount">—</span><span class="balance-badge muted">不支持查询</span></div><div class="balance-sub">${esc((b.error && b.error.message) || '当前服务商暂不支持余额自动查询')}</div><div class="balance-warn">${icon('info')}<span>余额卡片目前适配 DeepSeek 官方接口，其他服务商请前往控制台查看。</span></div></div>`;
+      return `<div class="balance-card compact muted" title="${esc((b.error && b.error.message) || '当前服务商暂不支持余额自动查询')}"><div class="balance-compact-row"><span class="balance-amount sm">—</span><span class="balance-badge muted">不支持查询</span></div><div class="balance-sub">当前服务商暂不支持余额自动查询，请前往控制台查看</div></div>`;
     }
     if (b.state === 'error' || !b.data) {
       const msg = (b.error && b.error.message) || '余额查询失败';
       const hint = (b.error && b.error.hint) || '';
-      return `<div class="balance-card danger"><div class="balance-top"><span class="balance-amount">—</span><span class="balance-badge danger">查询失败</span></div><div class="balance-warn">${icon('alert')}<span>${esc(msg)}${hint ? ` ${esc(hint)}` : ''}</span></div></div>`;
+      return `<div class="balance-card compact danger"><div class="balance-compact-row"><span class="balance-amount sm">—</span><span class="balance-badge danger">查询失败</span></div><div class="balance-warn">${icon('alert')}<span>${esc(msg)}${hint ? ` ${esc(hint)}` : ''}</span></div></div>`;
     }
     const data = b.data;
     const level = balanceLevelOf(data);
@@ -1655,19 +1820,37 @@
     } else if (level === 'warn') {
       warnHtml = `<div class="balance-warn">${icon('alert')}<span>余额低于 ${esc(sym)}${BALANCE_WARN_THRESHOLD}，建议及时充值，避免分析中途中断。</span></div>`;
     }
-    return `<div class="balance-card ${level}">
-      <div class="balance-top">
-        <span class="balance-amount" title="API 账户总余额">${esc(totalText)}</span>
+    const tip = `${providerById(ai.provider).label} · ${ai.model || '模型未设置'} · ${detail}${timeText ? ` · 更新 ${timeText}` : ''}`;
+    return `<div class="balance-card compact ${level}" title="${esc(tip)}">
+      <div class="balance-compact-row">
+        <span class="balance-amount sm" title="API 账户总余额">${esc(totalText)}</span>
         <span class="balance-badge ${level}">${esc(badgeText)}</span>
+        <span class="balance-provider">${esc(providerById(ai.provider).label)}</span>
       </div>
-      <div class="balance-sub">${esc(providerById(ai.provider).label)} · ${esc(ai.model || '模型未设置')}</div>
-      <div class="balance-meta"><span>${detail}</span><span>${timeText ? `更新 ${esc(timeText)}` : ''}${loading ? ' · 刷新中' : ''}</span></div>
+      <div class="balance-sub">${detail}${timeText ? ` · ${esc(timeText)}` : ''}${loading ? ' · 刷新中' : ''}</div>
       ${warnHtml}
     </div>`;
   }
 
+  function balanceSideBlockHtml() {
+    const ai = S.settings?.ai || {};
+    const loading = !!S.ui.balance?.loading;
+    return `<div class="side-block balance-side-block">
+      <div class="side-head">
+        <span class="side-title">API 余额</span>
+        ${ai.configured
+          ? `<button class="side-action" type="button" data-action="refresh-balance" ${loading ? 'disabled' : ''}>${loading ? '<span class="mini-spin"></span>查询中' : `${icon('refresh')}刷新`}</button>`
+          : `<button class="side-action" type="button" data-action="open-settings-ai">${icon('settings')}去配置</button>`}
+      </div>
+      <div id="balanceCard">${balanceCardHtml()}</div>
+    </div>`;
+  }
+
   function renderBalance() {
-    if (!$('#balanceCard') && $('#aiSideTools')) renderAiTools();
+    if (!$('#balanceCard') && $('#boardSide')) {
+      renderBoardSide();
+      return;
+    }
     const box = $('#balanceCard');
     if (box) box.innerHTML = balanceCardHtml();
     const btn = document.querySelector('[data-action="refresh-balance"]');
@@ -1714,71 +1897,28 @@
     renderBalance();
   }
 
-  function skillDocBlockHtml() {
+  function skillConstraintHtml() {
     const jlc = S.jlc || {};
     const skill = jlc.easyeda_skill || {};
     const installed = !!skill.installed;
     const enabled = installed && skill.enabled !== false;
-    const docs = skill.docs || {};
     const busy = !!S.ui.skillBusy;
-    const badge = !installed
-      ? '<span class="badge amber">未安装</span>'
-      : (enabled ? '<span class="badge teal">已启用</span>' : '<span class="badge gray">未启用</span>');
     const warnHtml = !installed
       ? `<div class="skill-doc-warn">未找到 <span class="mono">skills/easyeda-api/SKILL.md</span>，请确认技能目录完整。</div>`
       : '';
-    return `<div class="side-block">
-      <div class="side-head">
-        <span class="side-title">画板约束</span>
-        <button class="side-action" type="button" data-action="skill-review" ${(!installed || !enabled) ? 'disabled' : ''}>${icon('sparkles')}技能审查</button>
-      </div>
-      <div class="skill-doc-card ${enabled ? '' : 'is-off'}">
-        <div class="skill-doc-top">
-          <span class="skill-doc-name">EasyEDA API Skill <span class="mono">v${esc(skill.version || '—')}</span></span>
-          ${badge}
-        </div>
-        <div class="skill-doc-purpose">只用于约束 AI 画板与审查；嘉立创EDA 连接由 MCP 负责，本技能不参与连接。</div>
-        <button class="skill-toggle" type="button" role="switch" aria-checked="${enabled ? 'true' : 'false'}" data-action="skill-toggle" ${(busy || !installed) ? 'disabled' : ''} title="${enabled ? '点击停用该技能' : '点击启用该技能'}">
-          <span class="skill-switch ${enabled ? 'on' : ''}"><span class="skill-knob"></span></span>
-          <span class="skill-toggle-text">
-            <b>是否启用这个技能：${busy ? '切换中…' : (enabled ? '已启用' : '未启用')}</b>
-            <small>${enabled ? 'AI 画板与审查将遵守该技能的文档约束' : '开启后 AI 将按技能文档约束画板与审查'}</small>
-          </span>
-        </button>
-        <div class="skill-doc-stats">
-          <span><b>${docs.total ?? 0}</b> 篇文档</span>
-          <span>API 类 ${docs.classes ?? 0}</span>
-          <span>枚举 ${docs.enums ?? 0}</span>
-          <span>接口 ${docs.interfaces ?? 0}</span>
-          <span>指南 ${docs.guides ?? 0}</span>
-        </div>
-        <div class="skill-doc-rules">
-          <div class="skill-doc-rule"><b>命名</b><span>中文统一「嘉立创EDA」，英文统一「EasyEDA」</span></div>
-          <div class="skill-doc-rule"><b>依据</b><span>画板 / 审查前用 <code>easyeda_skill</code> 查官方文档，不编造 API、单位与规则</span></div>
-          <div class="skill-doc-rule"><b>画板</b><span>PCB 1 unit = 1mil、原理图 1 unit = 0.01inch；改板先生成待确认变更，经你确认后才受控写入</span></div>
-          <div class="skill-doc-rule"><b>审查</b><span>每条结论给出板图证据与文档依据；数据不足就明确说明，不编造 DRC 或制造规则</span></div>
-        </div>
-        ${warnHtml}
-      </div>
-    </div>`;
+    return `<div class="skill-constraint-row">
+      <span class="side-title">画板约束</span>
+      <button class="skill-toggle inline" type="button" role="switch" aria-checked="${enabled ? 'true' : 'false'}" data-action="skill-toggle" ${(busy || !installed) ? 'disabled' : ''} title="${enabled ? '点击停用该技能' : '点击启用该技能'}">
+        <span class="skill-switch ${enabled ? 'on' : ''}"><span class="skill-knob"></span></span>
+        <span class="skill-toggle-text"><b>是否启用这个技能：${busy ? '切换中…' : (enabled ? '已启用' : '未启用')}</b></span>
+      </button>
+    </div>${warnHtml}`;
   }
 
   function renderAiTools() {
     const box = $('#aiSideTools');
     if (!box) return;
-    const ai = S.settings?.ai || {};
-    const loading = !!S.ui.balance?.loading;
-    box.innerHTML = `
-      <div class="side-block ai-tool-block">
-        <div class="side-head">
-          <span class="side-title">API 余额</span>
-          ${ai.configured
-            ? `<button class="side-action" type="button" data-action="refresh-balance" ${loading ? 'disabled' : ''}>${loading ? '<span class="mini-spin"></span>查询中' : `${icon('refresh')}刷新`}</button>`
-            : `<button class="side-action" type="button" data-action="open-settings-ai">${icon('settings')}去配置</button>`}
-        </div>
-        <div id="balanceCard">${balanceCardHtml()}</div>
-      </div>
-      ${skillDocBlockHtml()}`;
+    box.innerHTML = skillConstraintHtml();
   }
 
   function renderBoardSide() {
@@ -1814,6 +1954,7 @@
           <div class="info-sync">${icon('clock')}<span>${esc(syncText)}</span></div>
         </div>
       </div>
+      ${balanceSideBlockHtml()}
       <div class="side-block">
         <div class="side-head"><span class="side-title">图层与标记</span><button class="side-action" type="button" data-action="layers-all-on">${icon('eye')}全部显示</button></div>
         <div class="layer-list">${layersHtml}</div>
@@ -1826,6 +1967,7 @@
       <div class="side-tip">${icon('info')}<span>${isDemo ? '这是合成演示板，点选器件、高亮网络都在本地完成，不会操作任何嘉立创工程。' : '点击网络可高亮；点选器件或 DRC 标记时，会同步在嘉立创 EDA 中定位视图。'}</span></div>`;
     renderNetList();
     renderAiTools();
+    renderPourLegend();
   }
 
   function renderInspector() {
@@ -1892,6 +2034,46 @@
     }
   }
 
+  function renderPourLegend() {
+    const box = $('#pourLegend');
+    if (!box) return;
+    const snap = getSnap();
+    const poursAll = (snap && Array.isArray(snap.pours)) ? snap.pours : [];
+    const blocks = pourBlocksOf(snap);
+    if (!poursAll.length) {
+      box.className = 'pour-legend hidden';
+      box.innerHTML = '';
+      return;
+    }
+    const L = S.ui.layers || {};
+    const itemHtml = blocks.map((b) => {
+      const off = L[String(b.layer)] === false;
+      const areaTxt = b.area > 0 ? `${fmtNum(b.area, b.area >= 100 ? 0 : 1)} mm²` : '';
+      const tip = `${b.pourName || b.pourId || '铺铜'}${b.fillId ? ` · ${b.fillId}` : ''}${off ? ' · 该层已隐藏' : ''}`;
+      return `<div class="pour-legend-item ${off ? 'off' : ''}" title="${esc(tip)}">
+        <span class="pour-dot" style="background:${b.color}"></span>
+        <b>${esc(pourLayerLabel(b.layer))}铜区 ${b.idx + 1}</b>
+        ${b.net ? `<span class="pour-net">${esc(b.net)}</span>` : ''}
+        <span class="pour-area">${off ? '已隐藏' : esc(areaTxt)}</span>
+      </div>`;
+    }).join('');
+    const emptyZones = poursAll.filter((p) => !(Array.isArray(p.fills) && p.fills.length)).length;
+    const topCount = blocks.filter((b) => b.layer === 1).length;
+    const botCount = blocks.filter((b) => b.layer === 2).length;
+    const layerSplit = [
+      topCount ? `顶层 ${topCount} 块` : '',
+      botCount ? `底层 ${botCount} 块` : '',
+    ].filter(Boolean).join(' · ');
+    box.className = 'pour-legend';
+    box.innerHTML = `<div class="pour-legend-head">
+        <span>铺铜分布 · ${blocks.length ? `${blocks.length} 块` : '未填充'}</span>
+        <span class="pour-legend-tip">${layerSplit || '实心=铺铜 · 留空=避让'}</span>
+      </div>
+      ${itemHtml || `<div class="pour-legend-empty">已读取到 ${poursAll.length} 个铺铜边框，但未读取到实际铺铜填充。</div>`}
+      ${blocks.length ? '<div class="pour-legend-foot">暖色为顶层铜区、蓝色为底层铜区；实心为实际铺铜，留空处为未铺铜 / 避让区；隐藏顶层可单独查看底层。</div>' : ''}
+      ${emptyZones && blocks.length ? `<div class="pour-legend-foot">另有 ${emptyZones} 个铺铜边框尚未填充。</div>` : ''}`;
+  }
+
   function updateCanvasChrome() {
     const snap = getSnap();
     if (!snap) return;
@@ -1925,6 +2107,7 @@
     }
     const note = $('#stageModeNote');
     if (note) note.textContent = mode === 'capture' ? '嘉立创 EDA 原始渲染 · 仅作参考' : '实时重绘 · 可点选 / 高亮 / 标注';
+    renderPourLegend();
     updateHudText();
   }
 
@@ -3070,9 +3253,9 @@
     } catch (err) {
       toast('切换画板约束技能失败：' + ((err.payload && err.payload.error && err.payload.error.message) || err.message || String(err)), 'error', 5500);
     } finally {
+      // 切开关的响应里已经带回最新 skill 状态，无需再请求 /api/jlc/status（该接口会扫描嘉立创会话，较慢，连续点击会被卡在“切换中…”）
       S.ui.skillBusy = false;
       if (S.view === 'board') renderBoardSide();
-      refreshJlc().catch(() => {});
     }
   }
 

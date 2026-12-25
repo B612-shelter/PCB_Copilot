@@ -192,6 +192,342 @@ def _normalize_outline(shapes: list[dict[str, Any]], min_x: float, max_y: float)
 
 
 # ---------------------------------------------------------------------------
+# 铺铜复合多边形解析（IPCB_ComplexPolygon / IPCB_PrimitivePouredPourFill）
+# ---------------------------------------------------------------------------
+def _extract_complex_rings(cp: Any) -> list[list[Any]]:
+    """从嘉立创复合多边形对象/数组中提取轮廓命令数组（每条数组是一条闭合轮廓）。"""
+    if cp is None:
+        return []
+    if isinstance(cp, dict):
+        for key in ("complexPolygon", "polygon", "path", "source"):
+            if cp.get(key) is not None:
+                return _extract_complex_rings(cp[key])
+        return []
+    if not isinstance(cp, list) or not cp:
+        return []
+    # 单条命令数组：可能以命令字符串开头（R / L / ...），也可能直接以起始坐标开头再接 "L"/"ARC"
+    if isinstance(cp[0], str) or (isinstance(cp[0], (int, float)) and any(isinstance(x, str) for x in cp)):
+        return [cp]
+    if isinstance(cp[0], list):
+        # 点序列 [[x, y], ...]
+        if (all(isinstance(el, list) and len(el) >= 2 and _is_num(el[0]) and _is_num(el[1]) for el in cp)
+                and not any(isinstance(v, str) for el in cp for v in el)):
+            return [["L"] + [v for el in cp for v in el[:2]]]
+        # 多条轮廓命令数组
+        return [el for el in cp if isinstance(el, list) and el]
+    return []
+
+
+def _sample_arc_points(sx: float, sy: float, ex: float, ey: float, angle_deg: float) -> list[tuple[float, float]]:
+    """按 JLC 的 ARC 语义（从当前点出发、带扫掠角、结束点）采样圆弧，坐标 y 向上。"""
+    dx, dy = ex - sx, ey - sy
+    chord = math.hypot(dx, dy)
+    if abs(angle_deg) < 1e-6 or chord < 1e-9:
+        return [(ex, ey)]
+    theta = math.radians(angle_deg)
+    tan_half = math.tan(theta / 2.0)
+    if abs(tan_half) < 1e-9:
+        return [(ex, ey)]
+    k = (chord / 2.0) / tan_half
+    mx, my = (sx + ex) / 2.0, (sy + ey) / 2.0
+    nx, ny = -dy / chord, dx / chord
+    cx, cy = mx + nx * k, my + ny * k
+    r = math.hypot(sx - cx, sy - cy)
+    a0 = math.atan2(sy - cy, sx - cx)
+    steps = max(3, min(36, int(math.ceil(abs(angle_deg) / 12.0))))
+    return [
+        (cx + r * math.cos(a0 + theta * j / steps), cy + r * math.sin(a0 + theta * j / steps))
+        for j in range(1, steps + 1)
+    ]
+
+
+def _parse_pour_ring(arr: list[Any]) -> list[tuple[float, float]]:
+    """把一条 TPCB_PolygonSourceArray 转为闭合点列（y 向上的原始坐标）。"""
+    if not isinstance(arr, list) or not arr:
+        return []
+    head = arr[0]
+    if isinstance(head, str) and head.upper() in ("R", "RECT", "RECTANGLE"):
+        nums = [_f(v) for v in arr[1:]]
+        if len(nums) < 4:
+            return []
+        x, y, w, h = nums[0], nums[1], nums[2], nums[3]
+        rot = nums[4] if len(nums) > 4 else 0.0
+        pts = [(x, y), (x + w, y), (x + w, y - h), (x, y - h)]
+        if abs(rot) > 1e-6:
+            cx, cy = x + w / 2.0, y - h / 2.0
+            pts = [_rotate_point(px, py, cx, cy, rot) for px, py in pts]
+        return pts
+    if isinstance(head, str) and head.upper() in ("C", "CIRCLE", "O", "ELLIPSE"):
+        nums = [_f(v) for v in arr[1:]]
+        if len(nums) >= 3:
+            cx, cy, r = nums[0], nums[1], abs(nums[2])
+            return [(cx + r * math.cos(k * math.pi / 24.0), cy + r * math.sin(k * math.pi / 24.0)) for k in range(48)]
+        return []
+
+    pts: list[tuple[float, float]] = []
+    cur: tuple[float, float] | None = None
+    i = 0
+    n = len(arr)
+    while i < n:
+        item = arr[i]
+        if isinstance(item, str):
+            mode = item.upper()
+            i += 1
+            if mode in ("ARC", "CARC", "CIRCLE_ARC"):
+                if i + 2 < n and _is_num(arr[i]) and _is_num(arr[i + 1]) and _is_num(arr[i + 2]):
+                    angle = _f(arr[i])
+                    ex, ey = _f(arr[i + 1]), _f(arr[i + 2])
+                    i += 3
+                    if cur is None:
+                        cur = (ex, ey)
+                        pts.append(cur)
+                    else:
+                        pts.extend(_sample_arc_points(cur[0], cur[1], ex, ey, angle))
+                        cur = (ex, ey)
+                else:
+                    i += 1
+                continue
+            if mode == "C":
+                # 三阶贝塞尔：一组 6 个数（c1x c1y c2x c2y x y），可连续多组
+                while i + 5 < n and all(_is_num(arr[i + k]) for k in range(6)):
+                    c1 = (_f(arr[i]), _f(arr[i + 1]))
+                    c2 = (_f(arr[i + 2]), _f(arr[i + 3]))
+                    end = (_f(arr[i + 4]), _f(arr[i + 5]))
+                    if cur is None:
+                        cur = end
+                        pts.append(cur)
+                    else:
+                        for j in range(1, 9):
+                            t = j / 8.0
+                            mt = 1.0 - t
+                            bx = (mt ** 3) * cur[0] + 3 * (mt ** 2) * t * c1[0] + 3 * mt * (t ** 2) * c2[0] + (t ** 3) * end[0]
+                            by = (mt ** 3) * cur[1] + 3 * (mt ** 2) * t * c1[1] + 3 * mt * (t ** 2) * c2[1] + (t ** 3) * end[1]
+                            pts.append((bx, by))
+                        cur = end
+                    i += 6
+                continue
+            # L / 其他命令：后续数字按坐标对处理
+            continue
+        if _is_num(item) and i + 1 < n and _is_num(arr[i + 1]):
+            cur = (_f(item), _f(arr[i + 1]))
+            pts.append(cur)
+            i += 2
+        else:
+            i += 1
+
+    # 去掉连续重复点与首尾闭合重复点
+    cleaned: list[tuple[float, float]] = []
+    for p in pts:
+        if cleaned and abs(cleaned[-1][0] - p[0]) < 1e-6 and abs(cleaned[-1][1] - p[1]) < 1e-6:
+            continue
+        cleaned.append(p)
+    if len(cleaned) > 1 and abs(cleaned[0][0] - cleaned[-1][0]) < 1e-6 and abs(cleaned[0][1] - cleaned[-1][1]) < 1e-6:
+        cleaned.pop()
+    return cleaned
+
+
+def _ring_metrics(ring: list[list[float]]) -> dict[str, Any]:
+    """计算屏幕坐标轮廓（mil）的包围盒、净面积（mm²）、重心与最大环重心。"""
+    xs = [p[0] for p in ring]
+    ys = [p[1] for p in ring]
+    bounds = {"minX": min(xs), "minY": min(ys), "maxX": max(xs), "maxY": max(ys), "w": max(xs) - min(xs), "h": max(ys) - min(ys)}
+    area2 = 0.0
+    cx_sum = 0.0
+    cy_sum = 0.0
+    for i in range(len(ring)):
+        x0, y0 = ring[i][0], ring[i][1]
+        x1, y1 = ring[(i + 1) % len(ring)][0], ring[(i + 1) % len(ring)][1]
+        cross = x0 * y1 - x1 * y0
+        area2 += cross
+        cx_sum += (x0 + x1) * cross
+        cy_sum += (y0 + y1) * cross
+    signed_area = area2 / 2.0
+    if abs(signed_area) > 1e-6:
+        centroid = [cx_sum / (6.0 * signed_area), cy_sum / (6.0 * signed_area)]
+    else:
+        centroid = [(bounds["minX"] + bounds["maxX"]) / 2.0, (bounds["minY"] + bounds["maxY"]) / 2.0]
+    return {
+        "area_mil2": signed_area,
+        "bounds": bounds,
+        "centroid": centroid,
+    }
+
+
+def _normalize_complex_polygon(cp: Any, min_x: float, max_y: float) -> list[list[list[float]]]:
+    out: list[list[list[float]]] = []
+    for arr in _extract_complex_rings(cp):
+        raw_pts = _parse_pour_ring(arr)
+        if len(raw_pts) < 3:
+            continue
+        ring = [[_r(px - min_x, 2), _r(max_y - py, 2)] for px, py in raw_pts]
+        out.append(ring)
+    return out
+
+
+def _raw_points_bbox(rings: list[list[tuple[float, float]]]) -> tuple[float, float, float, float] | None:
+    xs = [pt[0] for ring in rings for pt in ring]
+    ys = [pt[1] for ring in rings for pt in ring]
+    if not xs:
+        return None
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _normalize_pour_geometry(raw: dict[str, Any], raw_pours: list[dict[str, Any]], min_x: float, max_y: float) -> list[dict[str, Any]]:
+    """合并 Pour 边框（分铜区）与 Poured 实际填充（多块铜 + 避让孔洞），返回分析视图可用铺铜列表。
+
+    注意：实测嘉立创 EDA 专业版 V4.1.126 的 PrimitivePoured.pourFills.path 坐标
+    比 Pour 边框小 10 倍（与板框/焊盘不在同一量纲）。这里用铺铜边框包围盒与
+    填充包围盒的比例自动识别并按 ×10 还原，避免把整板铺铜画成一个小方块。
+    """
+    # 1) 先解析所有 Pour 边框（原始坐标系，单位与板框一致）
+    zone_raw_by_pour: dict[str, list[list[tuple[float, float]]]] = {}
+    zone_bbox_by_pour: dict[str, tuple[float, float, float, float]] = {}
+    for p in raw_pours:
+        if not isinstance(p, dict):
+            continue
+        pid = str(p.get("id") or "")
+        cp = p.get("complex_polygon")
+        if cp is None:
+            cp = p.get("polygon")
+        raw_rings = []
+        for arr in _extract_complex_rings(cp):
+            pts = _parse_pour_ring(arr)
+            if len(pts) >= 3:
+                raw_rings.append(pts)
+        zone_raw_by_pour[pid] = raw_rings
+        bb = _raw_points_bbox(raw_rings)
+        if bb:
+            zone_bbox_by_pour[pid] = bb
+
+    # 2) 解析 Poured 填充并判断坐标量纲（1x 或 10x）
+    raw_poured = raw.get("poured") or []
+    if not isinstance(raw_poured, list):
+        raw_poured = []
+    parsed_poured: list[tuple[str, list[dict[str, Any]], float]] = []
+    for item in raw_poured:
+        if not isinstance(item, dict):
+            continue
+        pid = str(item.get("pour_id") or item.get("pourPrimitiveId") or item.get("pourId") or "")
+        raw_fills = item.get("fills")
+        if not isinstance(raw_fills, list):
+            raw_fills = item.get("pourFills") or []
+        prepared_fills: list[dict[str, Any]] = []
+        all_raw_rings: list[list[tuple[float, float]]] = []
+        for f in raw_fills:
+            if not isinstance(f, dict) or f.get("fill") is False:
+                continue
+            path = f.get("path")
+            if path is None:
+                path = f.get("complex_polygon") if f.get("complex_polygon") is not None else f.get("complexPolygon")
+            raw_rings = []
+            for arr in _extract_complex_rings(path):
+                pts = _parse_pour_ring(arr)
+                if len(pts) >= 3:
+                    raw_rings.append(pts)
+            if not raw_rings:
+                continue
+            all_raw_rings.extend(raw_rings)
+            prepared_fills.append({"meta": f, "raw_rings": raw_rings})
+        if not prepared_fills:
+            continue
+        scale = 1.0
+        fill_bb = _raw_points_bbox(all_raw_rings)
+        zone_bb = zone_bbox_by_pour.get(pid)
+        if zone_bb and fill_bb:
+            zone_max = max(zone_bb[2] - zone_bb[0], zone_bb[3] - zone_bb[1])
+            fill_max = max(fill_bb[2] - fill_bb[0], fill_bb[3] - fill_bb[1])
+            if zone_max > 1e-6 and fill_max > 1e-6:
+                ratio = fill_max / zone_max
+                if 0.06 <= ratio <= 0.18:
+                    scale = 10.0
+        parsed_poured.append((pid, prepared_fills, scale))
+
+    # 3) 归一化为屏幕坐标（y 向下，单位 mil）
+    fills_by_pour: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for pid, prepared_fills, scale in parsed_poured:
+        for entry in prepared_fills:
+            f = entry["meta"]
+            rings: list[list[list[float]]] = []
+            for raw_ring in entry["raw_rings"]:
+                ring = [[_r(px * scale - min_x, 2), _r(max_y - py * scale, 2)] for px, py in raw_ring]
+                rings.append(ring)
+            if not rings:
+                continue
+            # 净面积：外环与孔洞在 nonzero 规则下方向相反，带符号面积求和；取绝对值
+            net_signed = 0.0
+            biggest_ring = None
+            biggest_area = -1.0
+            fill_bounds = None
+            for ring in rings:
+                m = _ring_metrics(ring)
+                net_signed += m["area_mil2"]
+                a = abs(m["area_mil2"])
+                if a > biggest_area:
+                    biggest_area = a
+                    biggest_ring = ring
+                fb = m["bounds"]
+                if fill_bounds is None:
+                    fill_bounds = dict(fb)
+                else:
+                    fill_bounds["minX"] = min(fill_bounds["minX"], fb["minX"])
+                    fill_bounds["minY"] = min(fill_bounds["minY"], fb["minY"])
+                    fill_bounds["maxX"] = max(fill_bounds["maxX"], fb["maxX"])
+                    fill_bounds["maxY"] = max(fill_bounds["maxY"], fb["maxY"])
+            if fill_bounds is not None:
+                fill_bounds["w"] = fill_bounds["maxX"] - fill_bounds["minX"]
+                fill_bounds["h"] = fill_bounds["maxY"] - fill_bounds["minY"]
+            label = None
+            if biggest_ring is not None:
+                lm = _ring_metrics(biggest_ring)
+                label = {"x": _r(lm["centroid"][0], 2), "y": _r(lm["centroid"][1], 2)}
+            fills_by_pour[pid].append({
+                "id": str(f.get("id") or ""),
+                "fill": True,
+                "line_width": _r(_f(f.get("line_width") if f.get("line_width") is not None else f.get("lineWidth"), 0.0), 3),
+                "rings": rings,
+                "bounds": {k: _r(v, 2) for k, v in fill_bounds.items()} if fill_bounds else None,
+                "label_at": label,
+                "area_mm2": _r(abs(net_signed) * MIL_TO_MM * MIL_TO_MM, 2),
+            })
+
+    pours_out: list[dict[str, Any]] = []
+    for p in raw_pours:
+        if not isinstance(p, dict):
+            continue
+        pid = str(p.get("id") or "")
+        zone_rings = [[[_r(px - min_x, 2), _r(max_y - py, 2)] for px, py in r] for r in zone_raw_by_pour.get(pid, [])]
+        zone_bounds = None
+        if zone_rings:
+            all_x = [pt[0] for ring in zone_rings for pt in ring]
+            all_y = [pt[1] for ring in zone_rings for pt in ring]
+            zone_bounds = {
+                "minX": min(all_x), "minY": min(all_y), "maxX": max(all_x), "maxY": max(all_y),
+                "w": max(all_x) - min(all_x), "h": max(all_y) - min(all_y),
+            }
+        fills = fills_by_pour.get(pid, [])
+        # 少数版本 Poured 不带 pourPrimitiveId：若只有一个铺铜且只有一组填充，直接归入
+        if not fills and len(raw_pours) == 1 and len(fills_by_pour) == 1 and "" in fills_by_pour:
+            fills = fills_by_pour.get("", [])
+        pours_out.append({
+            "id": pid,
+            "net": str(p.get("net") or ""),
+            "layer": int(_f(p.get("layer"), 1)),
+            "name": str(p.get("name") or ""),
+            "priority": int(_f(p.get("priority"), 0)),
+            "fill_method": str(p.get("fill_method") or ""),
+            "line_width": _r(_f(p.get("line_width"), 0.0), 3),
+            "preserve_silos": bool(p.get("preserve_silos")),
+            "zone_rings": zone_rings,
+            "zone_bounds": zone_bounds,
+            "fills": fills,
+            "fill_count": len(fills),
+            "area_mm2": _r(sum(f["area_mm2"] for f in fills), 2),
+            "poured": bool(fills),
+        })
+    return pours_out
+
+
+# ---------------------------------------------------------------------------
 # 焊盘形状
 # ---------------------------------------------------------------------------
 def _parse_pad_shape(shape: Any, pad_rotation: float) -> dict[str, Any]:
@@ -580,7 +916,10 @@ def normalize_jlc_raw(
             "diameter": _r(max(4.0, _f(v.get("diameter"), 24.0))),
             "hole": _r(max(2.0, _f(v.get("hole"), 12.0))),
         })
-    pours = [{"id": str(p.get("id") or ""), "net": str(p.get("net") or ""), "layer": int(_f(p.get("layer"), 1))} for p in raw_pours]
+    pours = _normalize_pour_geometry(raw, raw_pours, min_x, max_y)
+    pours_count = sum(int(p.get("fill_count") or 0) for p in pours)
+    if not pours_count:
+        pours_count = int(raw.get("poured_count") or len(pours))
 
     nets_meta = []
     for n in raw_nets:
@@ -622,7 +961,8 @@ def normalize_jlc_raw(
         "vias": vias,
         "nets_meta": nets_meta,
         "pours": pours,
-        "pours_count": int(raw.get("poured_count") or len(pours)),
+        "pours_count": pours_count,
+        "poured_count": int(raw.get("poured_count") or 0),
         "arc_count": raw_arc_count,
         "drc": drc,
         "capture_url": None,
@@ -630,6 +970,8 @@ def normalize_jlc_raw(
     }
     if tracks_total > len(tracks):
         snap["notes"].append(f"走线数量较多，仅同步前 {len(tracks)} 段用于绘制与统计。")
+    if pours and not any(p.get("poured") for p in pours):
+        snap["notes"].append("已读取到铺铜边框，但未读取到实际铺铜填充（可能尚未铺铜或未重建覆铜）。")
     return finalize_snapshot(snap)
 
 

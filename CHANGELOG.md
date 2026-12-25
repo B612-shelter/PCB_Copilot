@@ -4,6 +4,15 @@
 > 仓库：https://github.com/B612-shelter/PCB_Copilot
 > 本文件按版本持续记录迭代内容，配合 GitHub 提交历史作为连续开发记录。
 
+## 2026-12-25 · v0.3.8 — 分析视图铺铜 / 分铜区可视化；画板约束只留开关、API 余额回到左侧栏压缩
+
+- **画板约束精简**：AI 副驾顶部 `#aiSideTools` 只保留「画板约束 · 是否启用这个技能：已启用 / 未启用」单行开关，删除 287 篇文档、API 120 类 / 枚举 / 接口等统计、四条规则详情与「用技能审查」入口（`static/app.js` 移除 `skillDocBlockHtml()` 改为 `skillConstraintHtml()`，`static/app.css` 重写 `.skill-constraint-row` / `.skill-toggle.inline`）。
+- **API 余额移回左侧栏并压缩**：`renderBoardSide()` 在「当前板图」下方插入 `balanceSideBlockHtml()` 紧凑卡片（总余额、状态徽标、服务商、充值 / 赠金、更新时间、刷新，高约 58px，低余额才展开告警）；AI 副驾顶部不再占位，快捷提问与输入框保持在对话记录上方，1600×1000 下消息区高约 713px、1366×768 下约 481px。
+- **铺铜数据采集**：`core/jlc_snapshot.js` 的 `pours` 增加边框 `complex_polygon`（`PrimitivePour.complexPolygon`），新增 `poured` 数组输出 `PrimitivePoured.pourFills[].path` 的真实填充复合多边形；`core/board.py` 新增 `_extract_complex_rings` / `_sample_arc_points` / `_parse_pour_ring` / `_normalize_pour_geometry`，解析 `R/L/ARC/CIRCLE/贝塞尔` 图元，自动识别嘉立创 V4.1.126 的 `pourFills.path` 坐标比边框小 10 倍并统一到板图 mil 坐标，输出每块铜区的 `rings`、`bounds`、`area_mm2`、`label_at`；`pours_count` 改为实际填充块数，`poured_count` 保留对象数。
+- **分析视图真实铺铜渲染**：`static/app.js` 新增 `BoardViewer._pourPath()` / `_drawPours()` / `_drawPourLabels()`，在板框底色之后、走线之前用 `Path2D` + `nonzero` 填充实际铜区并保留内部避让孔洞，再描每块铜区（含孔洞）边缘；底层先画、顶层后画，暖色系（红 / 橙 / 粉）表示顶层、蓝色系表示底层，同一层多块铜独立配色并按 1、2 编号；铺铜边框用虚线标出分铜区范围；画布叠加「顶层铜区 1 / 顶层铜区 2 / 底层铜区 1」标签，左上角状态提示与 `#pourLegend` 图例（位于 `static/index.html`，`renderPourLegend()` 渲染）列出每块铜区图层、编号、网络、面积与隐藏状态，并注明「暖色为顶层铜区、蓝色为底层铜区；实心为实际铺铜，留空处为未铺铜 / 避让区；隐藏顶层可单独查看底层」。
+- **技能开关连续点击修复**：`toggleSkill()` 不再在 `finally` 中调用 `refreshJlc()`（其 `/api/jlc/status` 会扫描嘉立创会话，曾导致快速二次点击卡在「切换中…」）；切换响应已带回最新 `easyeda_skill` 状态，直接重绘即可。
+- **实测（MP4560-DCDC模块_copy，2 层板）**：同步得到顶层 2 块铜区（`e120` GND 961 mm² + `e123` GND 42.1 mm²）与底层 1 块（`e129` GND 1180 mm²）；分析视图正确显示顶层铜区 1 / 2、底层铜区 1 的实心铺铜、避让孔洞与分铜区虚线，隐藏顶层后仅显示底层铜区；图例编号、余额刷新、技能开关启停与连续点击均正常；1600×1000 / 1366×768 布局无控制台报错。`APP_VERSION` 升至 `0.3.8`，`README.md` 同步更新。
+
 ## 2026-12-25 · v0.3.7 — 板图工作区布局整理：API 余额与画板约束移入 AI 副驾，默认显示嘉立创原图
 
 - 板图工作区左侧栏精简为「当前板图 / 图层与标记 / 网络 / 提示」，不再放 API 余额与画板约束；把这两块原样移到 **AI 副驾面板顶部**（`static/index.html` 新增 `#aiSideTools`，`static/app.js` 新增 `renderAiTools()`），`renderBoardSide()` / `renderBalance()` / `toggleSkill()` / `refreshJlc()` 重绘目标同步适配，余额刷新、画板约束开关与技能审查继续可用。

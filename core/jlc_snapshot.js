@@ -113,6 +113,32 @@ const outNets = nets.map((n) => ({
   length: Number.isFinite(n.length) ? n.length : null,
 }));
 
+// 铺铜：Pour 是铺铜边框（分铜区），Poured 是实际填充结果（可能拆成多块，并带避让孔洞）。
+// 原样传回复合多边形，由本地后端统一解析 / 转为屏幕坐标。
+const outPours = (pours || []).map((p) => ({
+  id: p.primitiveId,
+  net: p.net ?? '',
+  layer: p.layer,
+  name: p.pourName ?? '',
+  priority: p.pourPriority ?? 0,
+  fill_method: p.pourFillMethod ?? '',
+  line_width: p.lineWidth ?? 0,
+  preserve_silos: !!p.preserveSilos,
+  complex_polygon: p.complexPolygon ?? null,
+}));
+
+const outPoured = (poured || []).map((p) => ({
+  id: p.primitiveId,
+  pour_id: p.pourPrimitiveId ?? '',
+  layer: p.layer,
+  fills: (p.pourFills || []).map((f) => ({
+    id: f.id ?? '',
+    fill: f.fill !== false,
+    line_width: f.lineWidth ?? 0,
+    path: f.path ?? null,
+  })),
+}));
+
 const simplifyLayer = (l) => ({
   id: l.id ?? l.layerId,
   name: l.name || '',
@@ -142,7 +168,8 @@ return {
   tracks_total: lines.length,
   vias: outVias,
   polylines: outPolys,
-  pours: (pours || []).map((p) => ({ id: p.primitiveId, net: p.net ?? '', layer: p.layer })),
+  pours: outPours,
+  poured: outPoured,
   poured_count: (poured || []).length,
   arc_count: (arcs || []).length,
   nets: outNets,
