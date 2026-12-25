@@ -1,0 +1,22 @@
+# 运行时数据（含 API Key、立创授权、真实库存与浏览器配置，切勿提交）
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+
+# 导出与临时文件
+*.tmp
+*.log
+dist/
+build/
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

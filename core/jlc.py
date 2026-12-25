@@ -1,0 +1,398 @@
+# -*- coding: utf-8 -*-
+"""嘉立创 EDA 专业版本地桥接：通过官方 lceda-pro CLI 驱动编辑器。
+
+工作方式：
+  lceda-pro open / session list / invoke --session <id> --code-file <js>
+在编辑器内执行扩展 API（pcb_Primitive* / pcb_SelectControl / pcb_Drc 等）。
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from .config import BASE_DIR, CAPTURE_DIR, SAMPLES_DIR, TMP_DIR
+from .board import normalize_jlc_raw
+
+IS_WIN = os.name == "nt"
+CREATE_NO_WINDOW = 0x08000000 if IS_WIN else 0
+
+SNAPSHOT_JS_PATH = Path(__file__).resolve().parent / "jlc_snapshot.js"
+
+
+class JlcError(Exception):
+    def __init__(self, message: str, code: str = "JLC_ERROR", detail: str = ""):
+        super().__init__(message)
+        self.message = message
+        self.code = code
+        self.detail = detail
+
+
+def _decode_json(stdout: str) -> Any:
+    text = (stdout or "").strip()
+    if not text:
+        raise JlcError("嘉立创 EDA CLI 没有返回内容", "EMPTY_OUTPUT")
+    try:
+        return json.loads(text)
+    except Exception:
+        pass
+    # 容错：从后往前寻找独立 JSON 行
+    for line in reversed(text.splitlines()):
+        line = line.strip()
+        if line.startswith("{") or line.startswith("["):
+            try:
+                return json.loads(line)
+            except Exception:
+                continue
+    # 容错：截取第一个 { 到最后一个 }
+    start = text.find("{")
+    end = text.rfind("}")
+    if start >= 0 and end > start:
+        try:
+            return json.loads(text[start:end + 1])
+        except Exception:
+            pass
+    raise JlcError("无法解析嘉立创 EDA CLI 返回的数据", "BAD_OUTPUT", text[:400])
+
+
+def _extract_error(payload: Any) -> tuple[str, str]:
+    if isinstance(payload, dict):
+        err = payload.get("error")
+        if isinstance(err, dict):
+            return str(err.get("code") or "JLC_ERROR"), str(err.get("message") or err)
+        if isinstance(err, str):
+            return "JLC_ERROR", err
+        if payload.get("message"):
+            return str(payload.get("code") or "JLC_ERROR"), str(payload.get("message"))
+    return "JLC_ERROR", str(payload)
+
+
+class JlcBridge:
+    def __init__(self, exe_path: str = "", project_dirs: list[str] | None = None):
+        self.configured_exe = exe_path or ""
+        self.project_dirs = list(project_dirs or [])
+        self._version_cache: str | None = None
+        self._version_lock = threading.Lock()
+        self._tmp_seq = 0
+        self._tmp_lock = threading.Lock()
+
+    # ---------- 基础 ----------
+    def resolve_exe(self) -> str | None:
+        candidates: list[str] = []
+        if self.configured_exe:
+            candidates.append(self.configured_exe)
+        for env_key in ("LCEDA_PRO_EXE", "JLCEDA_PRO_EXE"):
+            if os.environ.get(env_key):
+                candidates.append(os.environ[env_key])
+        for name in ("lceda-pro", "lceda-pro.exe", "easyeda-pro", "easyeda-pro.exe"):
+            w = shutil.which(name)
+            if w:
+                candidates.append(w)
+        candidates += [
+            r"E:\lceda-pro\lceda-pro.exe",
+            r"D:\lceda-pro\lceda-pro.exe",
+            r"C:\Program Files\lceda-pro\lceda-pro.exe",
+            r"C:\Program Files (x86)\lceda-pro\lceda-pro.exe",
+            os.path.expandvars(r"%LOCALAPPDATA%\Programs\lceda-pro\lceda-pro.exe"),
+        ]
+        for c in candidates:
+            if c and Path(c).exists():
+                return str(Path(c))
+        return None
+
+    def _run(self, args: list[str], timeout: float = 25.0) -> subprocess.CompletedProcess:
+        exe = self.resolve_exe()
+        if not exe:
+            raise JlcError("没有找到嘉立创 EDA 专业版（lceda-pro.exe），请在连接中心设置安装路径。", "NOT_INSTALLED")
+        cmd = [exe] + args
+        try:
+            return subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                creationflags=CREATE_NO_WINDOW if IS_WIN else 0,
+            )
+        except subprocess.TimeoutExpired as ex:
+            raise JlcError(f"嘉立创 EDA CLI 响应超时（{timeout:.0f}s）", "TIMEOUT") from ex
+        except FileNotFoundError as ex:
+            raise JlcError("嘉立创 EDA 可执行文件不存在，请检查安装路径。", "NOT_INSTALLED") from ex
+        except Exception as ex:
+            raise JlcError(f"无法启动嘉立创 EDA CLI：{ex}", "SPAWN_FAILED") from ex
+
+    def _call(self, args: list[str], timeout: float = 25.0) -> Any:
+        proc = self._run(args, timeout=timeout)
+        stdout = proc.stdout or ""
+        try:
+            payload = _decode_json(stdout)
+        except JlcError:
+            stderr = (proc.stderr or "").strip()
+            low = (stdout + "\n" + stderr).lower()
+            if "crashpad" in low and proc.returncode == 0:
+                raise
+            raise JlcError("嘉立创 EDA CLI 调用失败，请确认软件已正常启动。", "CLI_FAILED", (stderr or stdout)[:400])
+        if isinstance(payload, dict) and payload.get("ok") is False:
+            code, msg = _extract_error(payload)
+            raise JlcError(msg, code)
+        if isinstance(payload, dict) and "ok" in payload:
+            return payload.get("value")
+        return payload
+
+    def version(self, session_title: str = "") -> str:
+        with self._version_lock:
+            if self._version_cache:
+                return self._version_cache
+            exe = self.resolve_exe()
+            if not exe:
+                return ""
+            for args in (["--version"], ["-v"], ["--help"]):
+                try:
+                    proc = self._run(args, timeout=8.0)
+                    text = (proc.stdout or "") + "\n" + (proc.stderr or "")
+                    m = re.search(r"v?(\d+\.\d+\.\d+(?:\.\d+)?)", text)
+                    if m:
+                        self._version_cache = m.group(1)
+                        return self._version_cache
+                except Exception:
+                    continue
+            if session_title:
+                m = re.search(r"V(\d+\.\d+\.\d+(?:\.\d+)?)", session_title)
+                if m:
+                    self._version_cache = m.group(1)
+                    return self._version_cache
+            return ""
+
+    # ---------- 会话 ----------
+    def session_list(self) -> list[dict[str, Any]]:
+        val = self._call(["session", "list"], timeout=10.0)
+        if not isinstance(val, list):
+            return []
+        out = []
+        for s in val:
+            if not isinstance(s, dict):
+                continue
+            out.append({
+                "session_id": str(s.get("sessionId") or s.get("session_id") or ""),
+                "status": str(s.get("status") or ""),
+                "headless": bool(s.get("headless")),
+                "origin": str(s.get("origin") or ""),
+                "path": s.get("path") or "",
+                "title": s.get("title") or "",
+            })
+        return out
+
+    def open_project(self, path: str | None = None, *, headless: bool = False) -> dict[str, Any]:
+        args = ["open"]
+        if headless:
+            args += ["--headless", "true"]
+        if path:
+            if not Path(path).exists():
+                raise JlcError(f"工程文件不存在：{path}", "NOT_FOUND")
+            args += ["--path", str(Path(path))]
+        val = self._call(args, timeout=45.0)
+        if not isinstance(val, dict):
+            raise JlcError("嘉立创 EDA 没有返回会话信息", "BAD_OUTPUT")
+        sid = val.get("sessionId") or val.get("session_id") or ""
+        if not sid:
+            raise JlcError("嘉立创 EDA 没有返回会话 ID", "BAD_OUTPUT")
+        return {"session_id": str(sid), "headless": headless, "path": path or "", "raw": val}
+
+    # ---------- 代码执行 ----------
+    def _write_tmp_js(self, code: str) -> Path:
+        with self._tmp_lock:
+            self._tmp_seq += 1
+            p = TMP_DIR / f"invoke_{os.getpid()}_{self._tmp_seq}.js"
+        p.write_text(code, encoding="utf-8")
+        return p
+
+    def invoke(self, session_id: str, code: str, *, timeout_ms: int = 45000, timeout: float | None = None) -> Any:
+        if not session_id:
+            raise JlcError("尚未连接嘉立创 EDA 会话", "NO_SESSION")
+        tmp = self._write_tmp_js(code)
+        try:
+            proc_timeout = timeout if timeout is not None else max(20.0, timeout_ms / 1000.0 + 15.0)
+            args = ["invoke", "--session", session_id, "--code-file", str(tmp), "--timeout", str(int(timeout_ms))]
+            val = self._call(args, timeout=proc_timeout)
+            return val
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+    # ---------- 具体能力 ----------
+    def sync_board(self, session_id: str, session: dict[str, Any] | None = None) -> dict[str, Any]:
+        code = SNAPSHOT_JS_PATH.read_text(encoding="utf-8")
+        raw = self.invoke(session_id, code, timeout_ms=120000, timeout=150.0)
+        if not isinstance(raw, dict):
+            raise JlcError("板图快照数据格式异常", "BAD_SNAPSHOT")
+        title = (session or {}).get("title") or ""
+        ver = self.version(title)
+        snap = normalize_jlc_raw(
+            raw,
+            session_id=session_id,
+            session_title=title,
+            editor_version=ver,
+            project_path=(session or {}).get("path") or "",
+        )
+        return snap
+
+    def select_component(self, session_id: str, designator: str) -> dict[str, Any]:
+        code = f"""
+const target = {json.dumps(designator, ensure_ascii=False)};
+const comps = await eda.pcb_PrimitiveComponent.getAll();
+const c = comps.find((x) => x.designator === target);
+if (!c) throw new Error('未找到位号为 ' + target + ' 的器件');
+try {{ await eda.pcb_SelectControl.clearSelected(); }} catch (e) {{}}
+const ok = await eda.pcb_SelectControl.doSelectPrimitives([c.primitiveId]);
+try {{ await eda.dmt_EditorControl.zoomToSelectedPrimitives(); }} catch (e) {{}}
+return {{selected: ok !== false, primitiveId: c.primitiveId, designator: c.designator}};
+"""
+        return self.invoke(session_id, code, timeout_ms=30000)
+
+    def highlight_net(self, session_id: str, net: str) -> dict[str, Any]:
+        code = f"""
+const net = {json.dumps(net, ensure_ascii=False)};
+try {{ await eda.pcb_Net.unhighlightAllNets(); }} catch (e) {{}}
+const ok = await eda.pcb_Net.highlightNet(net);
+return {{highlighted: ok !== false, net}};
+"""
+        return self.invoke(session_id, code, timeout_ms=30000)
+
+    def clear_highlight(self, session_id: str) -> dict[str, Any]:
+        code = """
+try { await eda.pcb_SelectControl.clearSelected(); } catch (e) {}
+try { await eda.pcb_Net.unhighlightAllNets(); } catch (e) {}
+return true;
+"""
+        return self.invoke(session_id, code, timeout_ms=20000)
+
+    def zoom_board(self, session_id: str) -> dict[str, Any]:
+        code = "try { await eda.pcb_Document.zoomToBoardOutline(); return true; } catch (e) { return false; }"
+        return self.invoke(session_id, code, timeout_ms=20000)
+
+    def run_drc(self, session_id: str) -> dict[str, Any]:
+        code = "const r = await eda.pcb_Drc.checkDetailed({includeGroups:true}); return r || null;"
+        return self.invoke(session_id, code, timeout_ms=120000, timeout=150.0)
+
+    def capture(self, session_id: str, *, zoom_outline: bool = True) -> dict[str, Any]:
+        zoom = "try { await eda.pcb_Document.zoomToBoardOutline(); } catch (e) {}" if zoom_outline else ""
+        code = f"""
+let pcb = await eda.dmt_Pcb.getCurrentPcbInfo();
+if (!pcb) {{ const list = await eda.dmt_Pcb.getAllPcbsInfo(); pcb = (list || [])[0] || null; }}
+if (!pcb) throw new Error('当前没有打开的 PCB 文档');
+const tabId = await eda.dmt_EditorControl.openDocument(pcb.uuid);
+if (!tabId) throw new Error('无法打开 PCB 文档');
+await eda.dmt_EditorControl.waitForDocumentReady(tabId, 20000);
+{zoom}
+await new Promise((resolve) => eda.sys_Timer.setTimeoutTimer('pcb_copilot_capture_wait', 650, resolve));
+const blob = await eda.dmt_EditorControl.getCurrentRenderedAreaImage(tabId);
+if (!blob) throw new Error('嘉立创 EDA 暂未返回画面');
+const buf = new Uint8Array(await blob.arrayBuffer());
+let binary = '';
+const chunk = 0x8000;
+for (let i = 0; i < buf.length; i += chunk) binary += String.fromCharCode.apply(null, buf.subarray(i, i + chunk));
+return {{size: blob.size, type: blob.type || 'image/png', b64: btoa(binary)}};
+"""
+        val = self.invoke(session_id, code, timeout_ms=60000, timeout=90.0)
+        if not isinstance(val, dict) or not val.get("b64"):
+            raise JlcError("嘉立创 EDA 暂未返回画面", "NO_CAPTURE")
+        try:
+            data = base64.b64decode(val["b64"])
+        except Exception as ex:
+            raise JlcError("截屏数据解码失败", "BAD_CAPTURE") from ex
+        CAPTURE_DIR.mkdir(parents=True, exist_ok=True)
+        fname = f"capture_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
+        fpath = CAPTURE_DIR / fname
+        fpath.write_bytes(data)
+        return {
+            "url": f"/api/captures/{fname}",
+            "file": fname,
+            "path": str(fpath),
+            "size": len(data),
+            "captured_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        }
+
+    # ---------- 最近工程 ----------
+    def discover_projects(self, limit: int = 30) -> list[dict[str, Any]]:
+        dirs: list[str] = []
+        for d in self.project_dirs + [str(SAMPLES_DIR)]:
+            if d and d not in dirs:
+                dirs.append(d)
+        exts = {".eprj3": 3, ".eprj2": 2, ".eprj": 1, ".epro2": 1, ".elib": 1}
+        skip_dirs = {"node_modules", ".git", "__pycache__", "assets", "static", "data", "captures", "exports"}
+        found: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for root in dirs:
+            if not root or not Path(root).exists():
+                continue
+            root_path = Path(root)
+            if root_path.is_file() and root_path.suffix.lower() in exts:
+                key = str(root_path.resolve()).lower()
+                if key not in seen:
+                    seen.add(key)
+                    st = root_path.stat()
+                    found.append(self._project_entry(root_path, st, exts[root_path.suffix.lower()]))
+                continue
+            for cur, dirs_, files in os.walk(root_path):
+                rel_depth = len(Path(cur).relative_to(root_path).parts)
+                dirs_[:] = [d for d in dirs_ if d.lower() not in skip_dirs and not d.startswith(".") and rel_depth < 4]
+                for fn in files:
+                    suffix = Path(fn).suffix.lower()
+                    if suffix not in exts:
+                        continue
+                    fp = Path(cur) / fn
+                    key = str(fp.resolve()).lower()
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    try:
+                        st = fp.stat()
+                    except OSError:
+                        continue
+                    found.append(self._project_entry(fp, st, exts[suffix]))
+                    if len(found) > 200:
+                        break
+                if len(found) > 200:
+                    break
+        # 优先 .eprj3 与最近修改
+        found.sort(key=lambda p: (p["priority"], p["mtime"]), reverse=True)
+        bundled = str((SAMPLES_DIR / "official-example" / "eprj3-example.eprj3").resolve())
+        for p in found:
+            try:
+                p["is_bundled"] = str(Path(p["path"]).resolve()) == bundled
+                p["exists"] = True
+            except Exception:
+                p["is_bundled"] = False
+        # 内置示例置顶
+        found.sort(key=lambda p: (1 if p.get("is_bundled") else 0, p["priority"], p["mtime"]), reverse=True)
+        return found[:limit]
+
+    @staticmethod
+    def _project_entry(fp: Path, st: os.stat_result, priority: int) -> dict[str, Any]:
+        name = fp.stem
+        if priority >= 2:
+            # 文件夹同名 .eprj3 时取目录名更直观
+            if fp.parent.name and fp.parent.name not in ("samples", "official-example") and fp.stem in ("project", fp.parent.name):
+                name = fp.parent.name
+        return {
+            "path": str(fp),
+            "name": name,
+            "ext": fp.suffix.lower(),
+            "dir": str(fp.parent),
+            "size": st.st_size,
+            "mtime": st.st_mtime,
+            "priority": priority,
+            "is_bundled": False,
+            "exists": True,
+        }

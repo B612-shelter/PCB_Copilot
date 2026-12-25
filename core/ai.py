@@ -1,0 +1,1021 @@
+# -*- coding: utf-8 -*-
+"""AI 接口层：OpenAI 兼容流式对话、工具调用 Agent 循环、连接测试与离线演示回答。"""
+from __future__ import annotations
+
+import json
+import re
+import socket
+import time
+import urllib.error
+import urllib.request
+from collections import defaultdict
+from typing import Any, Callable
+
+from .board import MIL_TO_MM, is_power_net
+from .config import ai_is_configured
+
+TOOL_LABELS = {
+    "select_component": "定位器件",
+    "highlight_net": "高亮网络",
+    "clear_focus": "清除高亮",
+    "run_drc": "运行 DRC",
+    "get_component": "读取器件详情",
+    "propose_component_change": "提议修改器件",
+    "jlc_api_doc": "查询嘉立创 API",
+    "jlc_mcp": "嘉立创 MCP",
+}
+
+TOOLS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "select_component",
+            "description": "在工作台板图和嘉立创 EDA 中选中并定位一个器件（按位号，如 U3、C1、R7）。适合在解释某个器件、指出问题位置时调用。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "designator": {"type": "string", "description": "器件位号，例如 C1、U3、R7"},
+                },
+                "required": ["designator"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "highlight_net",
+            "description": "在工作台板图和嘉立创 EDA 中高亮一个网络（如 +3V3、GND、SPI_SCK），方便用户对照走线与焊盘。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "net": {"type": "string", "description": "网络名称，必须来自板图上下文中的网络列表"},
+                },
+                "required": ["net"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "clear_focus",
+            "description": "清除工作台和嘉立创 EDA 中的选中器件与网络高亮。",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_drc",
+            "description": "在嘉立创 EDA 中运行一次实时 DRC（设计规则检查），返回最新违规列表并更新工作台。耗时约数秒。",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_component",
+            "description": "读取某个器件的完整信息（值、封装、全部焊盘及网络、属性、厂商编号）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "designator": {"type": "string", "description": "器件位号，例如 U3"},
+                },
+                "required": ["designator"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_component_change",
+            "description": (
+                "生成一条“待用户确认”的板图修改，不会立即执行。仅对已连接嘉立创 EDA 的真实板图有效。"
+                "支持三类操作：move=把器件移动/旋转到新位置；set_value=修改器件值（Value）；set_designator=修改位号。"
+                "调用后界面会显示变更预览卡片，必须等用户点击「确认执行」才会真正修改并保存工程；"
+                "在用户确认并收到新的工具结果之前，绝不能声称已经修改完成或已保存。"
+                "坐标单位 mm，以板框包围盒左上角为原点，X 向右、Y 向下（与板图上下文中器件坐标完全一致）。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "designator": {"type": "string", "description": "目标器件的当前位号，例如 R2"},
+                    "action": {"type": "string", "enum": ["move", "set_value", "set_designator"], "description": "修改类型：move / set_value / set_designator"},
+                    "x_mm": {"type": "number", "description": "action=move 时的目标 X 坐标（mm，原点在板框左上角，向右为正）"},
+                    "y_mm": {"type": "number", "description": "action=move 时的目标 Y 坐标（mm，原点在板框左上角，向下为正）"},
+                    "rotation": {"type": "number", "description": "action=move 时的目标旋转角度（度，0–359.99，与板图显示的 rotation 一致）；不填表示保持原角度"},
+                    "value": {"type": "string", "description": "action=set_value 时的新器件值，例如 10kΩ、100nF、STM32F103C8T6"},
+                    "new_designator": {"type": "string", "description": "action=set_designator 时的新位号，例如 R20；字母开头，只含字母/数字/下划线，且不能与现有位号重复"},
+                    "reason": {"type": "string", "description": "简短说明为什么这样改，会显示在确认卡片上，例如“靠近 U1 的 VDD 引脚，缩短去耦回路”"},
+                },
+                "required": ["designator", "action", "reason"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "jlc_api_doc",
+            "description": (
+                "通过嘉立创 EDA 官方 MCP 服务查询扩展 API 文档。"
+                "当需要核对 pcb_Primitive* / pcb_Document 等类的方法签名、参数或示例时调用。"
+                "优先用 search 关键词查询（如 modify、save、PrimitiveComponent），也可用 class_name（+ method_name）精确查询。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "search": {"type": "string", "description": "关键词，例如 modify、designator、save"},
+                    "class_name": {"type": "string", "description": "类名，例如 PCB_PrimitiveComponent；与 search 二选一"},
+                    "method_name": {"type": "string", "description": "方法名，例如 modify；仅在提供 class_name 时有效"},
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "jlc_mcp",
+            "description": (
+                "高级：直接使用嘉立创 EDA 官方 MCP 工具（help / discover / call）。"
+                "action=help 查看命令说明（path 可留空或填如 doc.api、format.validate）；"
+                "action=discover 按关键词检索命令；"
+                "action=call 仅允许只读命令白名单（doc.api、doc.format、doc.external、session.list、functions、format.validate、doctor），"
+                "任何修改板图的操作都会被拒绝——改板必须通过 propose_component_change 生成待确认变更。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["help", "discover", "call"], "description": "要执行的动作"},
+                    "path": {"type": "string", "description": "action=help 或 call 时的命令路径，例如 doc.api、session.list、format.validate"},
+                    "query": {"type": "string", "description": "action=discover 时的检索关键词"},
+                    "input": {"type": "object", "description": "action=call 时传给该命令的参数对象"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+]
+
+SYSTEM_PROMPT = """你是 PCB Copilot，一名嵌入在本地 PCB 工作台中的资深硬件 / PCB 工程师 AI 副驾。
+你可以看到当前板图的结构化快照，并可通过工具在工作台和嘉立创 EDA 专业版中选中器件、高亮网络、运行实时 DRC、查询嘉立创扩展 API 文档；对器件的修改只能以“待确认变更”的方式提议。
+
+回答要求：
+1. 用中文回答，先给结论，再给依据和可执行建议；用 Markdown 小标题、列表、表格组织内容，避免空泛套话。
+2. 只根据提供的板图数据下结论。数据不足时明确说明还需要补充什么信息，不编造网络连接、器件参数、DRC 结果或制造规则。
+3. 当问题涉及具体器件、网络或 DRC 条目时，优先调用工具在嘉立创 EDA 和工作台里定位或高亮，方便用户对照画面。每次回答通常调用 1~3 次工具即可，不必强行调用。
+4. 【受控修改】当用户明确要求移动器件、改器件值或改位号时，必须调用 propose_component_change 生成待确认变更；该工具只生成预览，不会立即执行。调用后向用户说明：变更卡片已生成、具体改了什么、为什么，请其核对后点击「确认执行」或「取消」。在用户确认并看到新的工具结果之前，绝不能说已经修改完成或已保存；如果用户只想要建议而没让你动手，就先给建议并询问是否需要生成变更卡片。
+5. 当前受控修改只支持：move（移动/旋转，坐标单位 mm、原点在板框左上角、X 向右 Y 向下）、set_value（改器件值）、set_designator（改位号）。其他修改（走线、增删器件、焊盘、层）暂不支持，遇到时明确说明并给出可执行的手动操作建议。演示板或未连接嘉立创会话时 propose_component_change 会失败，此时要如实说明需要先连接真实工程，不要绕过。
+6. 需要核对嘉立创扩展 API（类名、方法签名）时可调用 jlc_api_doc 或 jlc_mcp 查询，不要凭记忆编造 API；这两个工具只读，不能直接改板。
+7. 如果板图来源是“内置演示板（合成数据）”，请在第一次回答开头用一句话提醒用户这是演示数据，不代表真实可制造设计。
+8. 回答尽量控制在 600 字以内；复杂审查可以分点给出优先级，不要重复堆砌上下文里已有的全部清单。"""
+
+
+class AiError(Exception):
+    def __init__(self, message: str, *, status: int = 0, code: str = "AI_ERROR", detail: str = "", hint: str = ""):
+        super().__init__(message)
+        self.message = message
+        self.status = status
+        self.code = code
+        self.detail = detail
+        self.hint = hint
+
+
+def _chat_url(base: str) -> str:
+    b = (base or "").strip().rstrip("/")
+    if not b:
+        return ""
+    if b.endswith("/chat/completions"):
+        return b
+    return b + "/chat/completions"
+
+
+def _models_url(base: str) -> str:
+    b = (base or "").strip().rstrip("/")
+    if b.endswith("/chat/completions"):
+        b = b[: -len("/chat/completions")]
+    return b + "/models"
+
+
+def _headers(api_key: str) -> dict[str, str]:
+    h = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+    if api_key:
+        h["Authorization"] = f"Bearer {api_key}"
+    return h
+
+
+def _friendly_http_error(status: int, body: str) -> AiError:
+    detail = ""
+    msg = ""
+    try:
+        j = json.loads(body)
+        err = j.get("error") if isinstance(j, dict) else None
+        if isinstance(err, dict):
+            msg = str(err.get("message") or err.get("msg") or "")
+            detail = json.dumps(err, ensure_ascii=False)[:500]
+        elif isinstance(err, str):
+            msg = err
+        elif isinstance(j, dict):
+            msg = str(j.get("message") or j.get("msg") or "")
+        if not detail:
+            detail = body[:500]
+    except Exception:
+        detail = (body or "")[:500]
+        msg = detail
+    low = msg.lower()
+    if status == 401:
+        return AiError("API Key 无效、已过期或没有访问该模型的权限。", status=status, code="UNAUTHORIZED", detail=detail, hint="请在设置中检查 API Key，并确认它属于当前选择的服务商。")
+    if status == 402:
+        return AiError("AI 服务账户余额不足或额度已用尽。", status=status, code="PAYMENT_REQUIRED", detail=detail, hint="请前往服务商控制台充值或更换 API Key。")
+    if status == 403:
+        return AiError("AI 服务拒绝访问该模型或接口。", status=status, code="FORBIDDEN", detail=detail, hint="请确认账号已开通该模型，或检查模型名称是否正确。")
+    if status == 404:
+        return AiError("接口地址或模型不存在（404）。", status=status, code="NOT_FOUND", detail=detail, hint="请检查 Base URL 是否包含正确的版本路径（通常以 /v1 结尾），以及模型名称是否可用。")
+    if status == 429:
+        return AiError("请求过于频繁或额度受限（429）。", status=status, code="RATE_LIMIT", detail=detail, hint="请稍等几秒后重试，或检查服务商账户的并发 / 余额限制。")
+    if status == 400:
+        extra = f"（服务商信息：{msg[:180]}）" if msg else ""
+        return AiError(f"AI 服务认为请求格式或参数不正确（400）。{extra}", status=status, code="BAD_REQUEST", detail=detail, hint="请检查模型名称与接口地址是否匹配；部分推理模型不支持工具调用或自定义温度。")
+    if status == 413:
+        return AiError("请求内容过大（413）。", status=status, code="TOO_LARGE", detail=detail, hint="可以尝试清空对话历史或换用上下文更长的模型。")
+    if 500 <= status < 600:
+        return AiError(f"AI 服务商暂时不可用（HTTP {status}）。", status=status, code="UPSTREAM", detail=detail, hint="请稍后重试，或切换其他服务商 / 模型。")
+    return AiError(f"AI 请求失败（HTTP {status}）。{(' ' + msg[:160]) if msg else ''}", status=status, code="HTTP_ERROR", detail=detail)
+
+
+def _open(req: urllib.request.Request, timeout: float = 90.0):
+    try:
+        return urllib.request.urlopen(req, timeout=timeout)
+    except urllib.error.HTTPError as ex:
+        try:
+            body = ex.read().decode("utf-8", "replace")
+        except Exception:
+            body = ""
+        raise _friendly_http_error(ex.code, body) from ex
+    except urllib.error.URLError as ex:
+        reason = ex.reason
+        if isinstance(reason, socket.timeout) or "timed out" in str(reason).lower():
+            raise AiError("连接 AI 服务超时。", code="TIMEOUT", hint="请检查网络或代理设置；本地模型请确认服务已启动。") from ex
+        raise AiError(f"无法连接到 AI 服务：{reason}", code="NETWORK", detail=str(reason), hint="请检查 Base URL、网络连接或代理设置。") from ex
+    except (TimeoutError, socket.timeout) as ex:
+        raise AiError("等待 AI 服务响应超时。", code="TIMEOUT", hint="请稍后重试；如果板图较大，可尝试换用速度更快的模型。") from ex
+    except Exception as ex:
+        raise AiError(f"请求 AI 服务失败：{ex}", code="REQUEST_FAILED", detail=str(ex)) from ex
+
+
+def _clean_messages_for_api(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out = []
+    for m in messages or []:
+        if not isinstance(m, dict):
+            continue
+        role = m.get("role")
+        content = m.get("content")
+        if role not in ("user", "assistant") or not isinstance(content, str):
+            continue
+        content = content.strip()
+        if not content:
+            continue
+        out.append({"role": role, "content": content[:12000]})
+    # 控制上下文长度：保留最近 16 条，且尽量以 user 开头
+    if len(out) > 16:
+        out = out[-16:]
+    while out and out[0]["role"] != "user":
+        out = out[1:]
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 板图上下文（给模型看的紧凑摘要）
+# ---------------------------------------------------------------------------
+def _layer_label(layer_id: int, layer_count: int = 2) -> str:
+    if layer_id == 1:
+        return "顶层"
+    if layer_id == 2:
+        return "底层"
+    if layer_id == 12:
+        return "多层"
+    if layer_id == 11:
+        return "板框"
+    if layer_id == 3:
+        return "顶层丝印"
+    return f"内层{max(1, layer_id - 14)}" if layer_id >= 15 else f"层{layer_id}"
+
+
+def _attrs_brief(attrs: dict[str, Any]) -> str:
+    parts = []
+    keys = ["Value", "Tolerance", "Voltage Rating", "Current Rating", "Power", "Temperature Coefficient", "Description"]
+    for k in keys:
+        v = attrs.get(k)
+        if v not in (None, ""):
+            parts.append(f"{k}={v}")
+    return "; ".join(parts)
+
+
+def _fmt_mm(mil: float) -> str:
+    return f"{mil * MIL_TO_MM:.2f}"
+
+
+def build_board_context(snapshot: dict[str, Any], max_chars: int = 15000) -> str:
+    snap = snapshot or {}
+    stats = snap.get("stats") or {}
+    bounds = snap.get("bounds") or {}
+    drc = snap.get("drc") or {}
+    comps = snap.get("components") or []
+    nets = snap.get("nets") or []
+    source_desc = "内置演示板（合成数据）" if snap.get("source") == "demo" else f"嘉立创 EDA 实时同步快照（{snap.get('editor') or '嘉立创 EDA 专业版'}）"
+    lines: list[str] = []
+    lines.append("【板图身份】")
+    lines.append(f"来源: {source_desc}")
+    lines.append(f"工程: {snap.get('title') or '—'} | 板: {snap.get('board') or '—'} | PCB: {snap.get('pcb') or '—'}")
+    if snap.get("synced_at"):
+        lines.append(f"同步时间: {snap.get('synced_at')}")
+    if snap.get("notes"):
+        lines.append("备注: " + "；".join(snap["notes"]))
+    lines.append("")
+    lines.append("【板框与层】")
+    copper_labels = "、".join(l.get("label", l.get("name", "")) for l in snap.get("layers", []) if l.get("type") == "copper")
+    lines.append(f"尺寸: {stats.get('board_w_mm')} × {stats.get('board_h_mm')} mm（{stats.get('layer_count')} 层：{copper_labels or '顶层、底层'}）")
+    lines.append("坐标系: 板框包围盒左上角为原点，X 向右、Y 向下，单位 mm；器件坐标为器件中心位置（修改器件时的坐标与此一致）。")
+    lines.append("")
+    lines.append("【统计】")
+    lines.append(
+        f"器件 {stats.get('components', 0)} | 焊盘 {stats.get('pads', 0)} | 网络 {stats.get('nets', 0)} | "
+        f"走线 {stats.get('tracks', 0)} 段 / 总长 {stats.get('track_length_mm', 0)} mm | 过孔 {stats.get('vias', 0)} | "
+        f"铺铜 {stats.get('pours', 0)} | DRC 违规 {drc.get('total', 0)}（状态 {drc.get('state', 'unknown')}）"
+    )
+    lines.append("")
+
+    lines.append("【网络】（格式: 名称 | 焊盘数 | 走线段数 / 总长 / 最细线宽 | 连接点）")
+    def net_sort_key(n: dict[str, Any]):
+        return (0 if is_power_net(n.get("name", "")) else 1, -(n.get("pin_count") or 0), n.get("name", ""))
+    for n in sorted(nets, key=net_sort_key)[:70]:
+        pins = n.get("pins") or []
+        pin_txt = "、".join(f"{p.get('designator')}-{p.get('pad')}" for p in pins[:24])
+        if n.get("pin_count", 0) > 24:
+            pin_txt += f" …(共{n['pin_count']}个)"
+        width_txt = f"{n.get('min_width_mm')}mm" if n.get("min_width") is not None else "—"
+        lines.append(
+            f"- {n.get('name')} | {n.get('pin_count', 0)} | {n.get('track_count', 0)}段/{n.get('length_mm', 0)}mm/最细{width_txt} | {pin_txt or '无连接点'}"
+        )
+    if len(nets) > 70:
+        lines.append(f"- …其余 {len(nets) - 70} 个网络未列出")
+    lines.append("")
+
+    lines.append("【器件】（位号: 值 | 封装 | 层 | 坐标mm | 焊盘→网络 | 属性）")
+    comps_sorted = sorted(comps, key=lambda c: (_natural_key(c.get("designator", "")), c.get("designator", "")))
+    budget_used = 0
+    comp_lines = []
+    for c in comps_sorted[:180]:
+        pads = c.get("pads") or []
+        pad_txt = " ".join(f"{p.get('number')}={p.get('net') or 'NC'}" for p in pads[:18])
+        if len(pads) > 18:
+            pad_txt += f" …(共{len(pads)}个焊盘)"
+        extra = _attrs_brief(c.get("attrs") or {})
+        meta = []
+        if c.get("manufacturer"):
+            meta.append(c["manufacturer"])
+        if c.get("supplier_id"):
+            meta.append(f"{c.get('supplier') or '编号'} {c['supplier_id']}")
+        if extra:
+            meta.append(extra)
+        ln = (
+            f"- {c.get('designator')}: {c.get('value') or '—'} | {c.get('footprint') or '—'} | {_layer_label(int(c.get('layer', 1)))} | "
+            f"({_fmt_mm(c.get('x', 0))},{_fmt_mm(c.get('y', 0))}) | {pad_txt or '无焊盘'} | {' ; '.join(meta) or '—'}"
+        )
+        if budget_used + len(ln) > 8500:
+            comp_lines.append(f"- …其余 {len(comps_sorted) - len(comp_lines)} 个器件因上下文长度限制未列出")
+            break
+        comp_lines.append(ln)
+        budget_used += len(ln)
+    lines.extend(comp_lines)
+    lines.append("")
+
+    lines.append("【DRC】")
+    if drc:
+        groups = "、".join(f"{g.get('label') or g.get('name')}×{g.get('count')}" for g in (drc.get("groups") or []))
+        lines.append(f"状态: {drc.get('state', 'unknown')} | 违规总数: {drc.get('total', 0)} | 分组: {groups or '无'}")
+        viols = drc.get("violations") or []
+        for v in viols[:35]:
+            x = _fmt_mm(v["x"]) if v.get("x") is not None else "?"
+            y = _fmt_mm(v["y"]) if v.get("y") is not None else "?"
+            lines.append(f"- [{v.get('type_label') or v.get('type')}] 位号={v.get('designator') or '—'} 位置=({x},{y})mm 说明={v.get('explanation') or '—'} 对象={v.get('obj1_type') or '?'}/{v.get('obj2_type') or '?'}")
+        if len(viols) > 35:
+            lines.append(f"- …其余 {len(viols) - 35} 条违规未列出")
+    else:
+        lines.append("暂无 DRC 数据")
+    lines.append("")
+
+    lines.append("【本地规则预检（非 DRC，仅供快速参考）】")
+    for c in snap.get("checks") or []:
+        lines.append(f"- [{c.get('status')}] {c.get('title')}: {c.get('detail')}")
+    text = "\n".join(lines)
+    if len(text) > max_chars:
+        text = text[:max_chars] + "\n…（上下文过长，已截断）"
+    return text
+
+
+def _natural_key(s: str) -> list[Any]:
+    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", s or "")]
+
+
+# ---------------------------------------------------------------------------
+# 基础请求：测试连接 / 拉取模型
+# ---------------------------------------------------------------------------
+def _post_chat_nonstream(settings: dict[str, Any], payload: dict[str, Any], timeout: float = 45.0) -> dict[str, Any]:
+    ai = settings["ai"]
+    url = _chat_url(ai.get("base_url", ""))
+    if not url:
+        raise AiError("尚未填写 AI 接口地址（Base URL）。", code="CONFIG", hint="请到设置中选择服务商或填写兼容 OpenAI 的 Base URL。")
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=_headers(ai.get("api_key", "")), method="POST")
+    with _open(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8", "replace")
+    try:
+        obj = json.loads(raw)
+    except Exception as ex:
+        raise AiError("AI 服务返回的不是有效 JSON，请检查 Base URL 是否为 OpenAI 兼容接口。", code="BAD_RESPONSE", detail=raw[:400]) from ex
+    if isinstance(obj, dict) and obj.get("error"):
+        msg = obj["error"].get("message") if isinstance(obj["error"], dict) else str(obj["error"])
+        raise AiError(f"AI 服务返回错误：{msg}", code="UPSTREAM", detail=raw[:400])
+    return obj
+
+
+def test_connection(settings: dict[str, Any]) -> dict[str, Any]:
+    ai = settings["ai"]
+    model = (ai.get("model") or "").strip()
+    base = (ai.get("base_url") or "").strip()
+    if not base:
+        raise AiError("请先填写 Base URL。", code="CONFIG")
+    if not model:
+        raise AiError("请先填写模型名称。", code="CONFIG")
+    payload: dict[str, Any] = {
+        "model": model,
+        "messages": [{"role": "user", "content": "请只回复 OK"}],
+        "max_tokens": 16,
+        "temperature": 0,
+        "stream": False,
+    }
+    t0 = time.time()
+    try:
+        obj = _post_chat_nonstream(settings, payload, timeout=40)
+    except AiError as ex:
+        # 兼容仅接受 max_completion_tokens 或不接受 temperature 的模型
+        low = (ex.message + " " + ex.detail).lower()
+        retry_payload = None
+        if ex.status == 400 and "max_tokens" in low and "max_completion_tokens" in low:
+            retry_payload = dict(payload)
+            retry_payload.pop("max_tokens", None)
+            retry_payload["max_completion_tokens"] = 16
+        elif ex.status == 400 and "temperature" in low:
+            retry_payload = dict(payload)
+            retry_payload.pop("temperature", None)
+        if retry_payload is None:
+            raise
+        obj = _post_chat_nonstream(settings, retry_payload, timeout=40)
+    latency = int((time.time() - t0) * 1000)
+    choices = obj.get("choices") or []
+    reply = ""
+    if choices:
+        msg = choices[0].get("message") or {}
+        reply = msg.get("content") or msg.get("reasoning_content") or ""
+        if isinstance(reply, list):
+            reply = "".join(part.get("text", "") for part in reply if isinstance(part, dict))
+    return {
+        "ok": True,
+        "latency_ms": latency,
+        "model": model,
+        "reply": str(reply).strip()[:80],
+        "usage": obj.get("usage") or None,
+    }
+
+
+def list_models(settings: dict[str, Any], timeout: float = 20.0) -> list[str]:
+    ai = settings["ai"]
+    base = (ai.get("base_url") or "").strip()
+    if not base:
+        raise AiError("请先填写 Base URL。", code="CONFIG")
+    url = _models_url(base)
+    req = urllib.request.Request(url, headers=_headers(ai.get("api_key", "")), method="GET")
+    with _open(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8", "replace")
+    try:
+        obj = json.loads(raw)
+    except Exception as ex:
+        raise AiError("模型列表接口返回格式异常。", code="BAD_RESPONSE", detail=raw[:300]) from ex
+    items = obj.get("data") if isinstance(obj, dict) else obj
+    if not isinstance(items, list):
+        raise AiError("该服务没有返回模型列表。", code="BAD_RESPONSE", detail=raw[:300])
+    ids: list[str] = []
+    for it in items:
+        if isinstance(it, dict):
+            mid = it.get("id") or it.get("model") or it.get("name")
+            if mid:
+                ids.append(str(mid))
+        elif isinstance(it, str):
+            ids.append(it)
+    ids = sorted(set(ids))
+    if not ids:
+        raise AiError("模型列表为空，请手动填写模型名称。", code="EMPTY")
+    return ids[:300]
+
+
+# ---------------------------------------------------------------------------
+# 流式对话
+# ---------------------------------------------------------------------------
+def _content_to_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        out = []
+        for part in content:
+            if isinstance(part, dict):
+                if part.get("type") in ("text", "output_text") and part.get("text"):
+                    out.append(str(part["text"]))
+                elif isinstance(part.get("text"), str):
+                    out.append(part["text"])
+        return "".join(out)
+    return ""
+
+
+def _stream_once(settings: dict[str, Any], payload: dict[str, Any], emit: Callable[[dict], None], timeout: float = 120.0) -> dict[str, Any]:
+    ai = settings["ai"]
+    url = _chat_url(ai.get("base_url", ""))
+    if not url:
+        raise AiError("尚未填写 AI 接口地址（Base URL）。", code="CONFIG")
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=_headers(ai.get("api_key", "")), method="POST")
+    content_parts: list[str] = []
+    reasoning_parts: list[str] = []
+    tool_calls: dict[int, dict[str, Any]] = {}
+    finish_reason = None
+    saw_any = False
+    with _open(req, timeout=timeout) as resp:
+        ctype = (resp.headers.get("Content-Type") or "").lower()
+        if "application/json" in ctype and "text/event-stream" not in ctype:
+            # 个别网关忽略 stream=true，直接返回完整 JSON
+            raw = resp.read().decode("utf-8", "replace")
+            try:
+                obj = json.loads(raw)
+            except Exception as ex:
+                raise AiError("AI 服务返回格式异常。", code="BAD_RESPONSE", detail=raw[:300]) from ex
+            if isinstance(obj, dict) and obj.get("error"):
+                err = obj["error"]
+                msg = err.get("message") if isinstance(err, dict) else str(err)
+                raise AiError(f"AI 服务返回错误：{msg}", code="UPSTREAM", detail=raw[:400])
+            choices = (obj or {}).get("choices") or []
+            if choices:
+                msg = choices[0].get("message") or {}
+                text = _content_to_text(msg.get("content"))
+                if text:
+                    content_parts.append(text)
+                    emit({"type": "delta", "text": text})
+                rc = msg.get("reasoning_content") or msg.get("reasoning")
+                if rc:
+                    reasoning_parts.append(str(rc))
+                    emit({"type": "thinking", "text": str(rc)})
+                for idx, tc in enumerate(msg.get("tool_calls") or []):
+                    fn = tc.get("function") or {}
+                    tool_calls[idx] = {"id": tc.get("id") or f"call_{idx}", "name": fn.get("name") or "", "arguments": fn.get("arguments") or ""}
+            return {"content": "".join(content_parts), "reasoning": "".join(reasoning_parts),
+                    "tool_calls": [tool_calls[i] for i in sorted(tool_calls)], "finish_reason": "stop"}
+
+        # SSE 流
+        for raw_line in resp:
+            line = raw_line.decode("utf-8", "replace").strip()
+            if not line:
+                continue
+            if line.startswith(":") or line.startswith("event:") or line.startswith("id:") or line.startswith("retry:"):
+                continue
+            if not line.startswith("data:"):
+                # 某些代理直接返回纯 JSON
+                if line.startswith("{") and '"choices"' in line:
+                    data_str = line
+                else:
+                    continue
+            else:
+                data_str = line[5:].strip()
+            if data_str == "[DONE]":
+                break
+            try:
+                chunk = json.loads(data_str)
+            except Exception:
+                continue
+            if isinstance(chunk, dict) and chunk.get("error"):
+                err = chunk["error"]
+                msg = err.get("message") if isinstance(err, dict) else str(err)
+                raise AiError(f"AI 服务返回错误：{msg}", code="UPSTREAM", detail=data_str[:400])
+            choices = chunk.get("choices") or []
+            if not choices:
+                continue
+            saw_any = True
+            ch = choices[0] or {}
+            delta = ch.get("delta") or ch.get("message") or {}
+            fr = ch.get("finish_reason")
+            if fr:
+                finish_reason = fr
+            text = _content_to_text(delta.get("content"))
+            if text:
+                content_parts.append(text)
+                emit({"type": "delta", "text": text})
+            rc = delta.get("reasoning_content") or delta.get("reasoning")
+            if rc:
+                rcs = str(rc)
+                reasoning_parts.append(rcs)
+                emit({"type": "thinking", "text": rcs})
+            for tc in delta.get("tool_calls") or []:
+                idx = int(tc.get("index", len(tool_calls)))
+                entry = tool_calls.setdefault(idx, {"id": "", "name": "", "arguments": ""})
+                if tc.get("id"):
+                    entry["id"] = str(tc["id"])
+                fn = tc.get("function") or {}
+                if fn.get("name"):
+                    entry["name"] += str(fn["name"])
+                if fn.get("arguments") is not None:
+                    args_part = fn.get("arguments")
+                    entry["arguments"] += args_part if isinstance(args_part, str) else json.dumps(args_part, ensure_ascii=False)
+    if not saw_any:
+        # 没有任何有效 chunk，可能是空响应
+        pass
+    out_calls = []
+    for idx in sorted(tool_calls):
+        tc = tool_calls[idx]
+        if not tc.get("id"):
+            tc["id"] = f"call_{idx}"
+        out_calls.append(tc)
+    return {"content": "".join(content_parts), "reasoning": "".join(reasoning_parts),
+            "tool_calls": out_calls, "finish_reason": finish_reason}
+
+
+def _looks_like_tools_unsupported(err: AiError) -> bool:
+    if err.status not in (400, 422):
+        return False
+    low = (err.message + " " + err.detail).lower()
+    if "tool" not in low and "function" not in low:
+        return False
+    return any(k in low for k in ("not support", "unsupported", "does not support", "不支持", "not allowed", "cannot be used", "invalid", "unknown field", "extra fields"))
+
+
+def _stream_with_adapt(settings: dict[str, Any], base_payload: dict[str, Any], emit: Callable[[dict], None]) -> dict[str, Any]:
+    payload = dict(base_payload)
+    last_err: AiError | None = None
+    for _ in range(3):
+        try:
+            return _stream_once(settings, payload, emit)
+        except AiError as ex:
+            last_err = ex
+            if ex.status != 400:
+                raise
+            low = (ex.message + " " + ex.detail).lower()
+            changed = False
+            if "max_tokens" in low and "max_completion_tokens" in low and "max_tokens" in payload:
+                payload.pop("max_tokens", None)
+                payload["max_completion_tokens"] = settings["ai"].get("max_tokens", 2048)
+                changed = True
+            elif "temperature" in low and "temperature" in payload:
+                payload.pop("temperature", None)
+                changed = True
+            elif "tool_choice" in low and "tool_choice" in payload:
+                payload.pop("tool_choice", None)
+                changed = True
+            if not changed:
+                raise
+    if last_err:
+        raise last_err
+    raise AiError("AI 请求失败", code="AI_ERROR")
+
+
+def run_agent_chat(
+    settings: dict[str, Any],
+    messages: list[dict[str, Any]],
+    snapshot: dict[str, Any],
+    tool_executor: Callable[[str, dict[str, Any]], dict[str, Any]],
+    emit: Callable[[dict[str, Any]], None],
+) -> None:
+    """执行一次带工具调用的流式对话。事件通过 emit(dict) 发出。"""
+    if not ai_is_configured(settings):
+        _offline_demo_chat(messages, snapshot, tool_executor, emit)
+        return
+
+    ai = settings["ai"]
+    base = (ai.get("base_url") or "").strip()
+    model = (ai.get("model") or "").strip()
+    if not base or not model:
+        emit({"type": "error", "message": "AI 配置不完整：请填写 Base URL 与模型名称。", "hint": "打开右上角设置，或前往“连接”页配置 AI 接口。"})
+        return
+
+    system = SYSTEM_PROMPT + "\n\n当前板图上下文（由本地工作台实时注入）：\n" + build_board_context(snapshot)
+    history = _clean_messages_for_api(messages)
+    if not history:
+        emit({"type": "error", "message": "请输入问题后再发送。"})
+        return
+    api_messages: list[dict[str, Any]] = [{"role": "system", "content": system}] + history
+    use_tools = True
+    full_text_parts: list[str] = []
+    tool_rounds = 0
+    max_rounds = 5
+
+    for iteration in range(max_rounds):
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": api_messages,
+            "stream": True,
+            "temperature": float(ai.get("temperature", 0.3) if ai.get("temperature") is not None else 0.3),
+            "max_tokens": int(ai.get("max_tokens") or 2048),
+        }
+        if use_tools:
+            payload["tools"] = TOOLS
+            payload["tool_choice"] = "auto"
+        try:
+            result = _stream_with_adapt(settings, payload, emit)
+        except AiError as ex:
+            if use_tools and iteration == 0 and _looks_like_tools_unsupported(ex):
+                use_tools = False
+                emit({"type": "status", "text": "当前模型不支持工具调用，已切换为纯文本分析。"})
+                continue
+            raise
+        content = result["content"]
+        if content:
+            full_text_parts.append(content)
+        calls = result["tool_calls"]
+        if not calls:
+            if not "".join(full_text_parts).strip():
+                msg = "模型没有返回文本内容。可以尝试重新发送，或换用支持对话的模型。"
+                emit({"type": "delta", "text": msg})
+                full_text_parts.append(msg)
+            break
+        if tool_rounds >= 4:
+            note = "\n\n（工具调用次数已达上限，先给出以上分析。）"
+            emit({"type": "delta", "text": note})
+            full_text_parts.append(note)
+            break
+        tool_rounds += 1
+        # 将本轮 assistant tool_calls 写回上下文
+        api_messages.append({
+            "role": "assistant",
+            "content": content or "",
+            "tool_calls": [
+                {"id": tc["id"], "type": "function", "function": {"name": tc["name"], "arguments": tc["arguments"] or "{}"}}
+                for tc in calls
+            ],
+        })
+        for tc in calls:
+            name = tc["name"]
+            raw_args = tc["arguments"] or "{}"
+            try:
+                args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                if not isinstance(args, dict):
+                    args = {}
+            except Exception:
+                args = {}
+            label = TOOL_LABELS.get(name, name)
+            emit({"type": "tool_start", "id": tc["id"], "name": name, "label": label, "args": args})
+            try:
+                res = tool_executor(name, args)
+                res = res if isinstance(res, dict) else {"ok": True, "value": res}
+            except Exception as ex:
+                res = {"ok": False, "error": str(ex)}
+            ok = bool(res.get("ok", True))
+            summary = res.get("summary") or (res.get("error") if not ok else label + " 完成")
+            ev = {"type": "tool_result", "id": tc["id"], "name": name, "label": label, "ok": ok, "summary": summary}
+            if res.get("state"):
+                ev["state"] = res["state"]
+            if res.get("info"):
+                ev["info"] = res["info"]
+            emit(ev)
+            tool_msg = {k: v for k, v in res.items() if k not in ("state",)}
+            api_messages.append({"role": "tool", "tool_call_id": tc["id"], "content": json.dumps(tool_msg, ensure_ascii=False)[:6000]})
+
+    emit({"type": "done", "content": "".join(full_text_parts)})
+
+
+# ---------------------------------------------------------------------------
+# 离线演示回答（未配置 API Key 时使用，不调用任何外部模型）
+# ---------------------------------------------------------------------------
+OFFLINE_TAG = "> 离线演示回答 · 未调用 AI 模型。配置 AI API 后即可获得针对整块板的深度分析。\n\n"
+
+
+def _emit_text(emit: Callable[[dict], None], text: str, delay: float = 0.0) -> None:
+    if not delay:
+        emit({"type": "delta", "text": text})
+        return
+    step = 28
+    for i in range(0, len(text), step):
+        emit({"type": "delta", "text": text[i:i + step]})
+        time.sleep(delay)
+
+
+def _demo_tool(emit: Callable[[dict], None], executor: Callable[[str, dict[str, Any]], dict[str, Any]], name: str, args: dict[str, Any], seq: int) -> dict[str, Any]:
+    tid = f"offline-{seq}"
+    label = TOOL_LABELS.get(name, name)
+    emit({"type": "tool_start", "id": tid, "name": name, "label": label, "args": args})
+    try:
+        res = executor(name, args)
+        res = res if isinstance(res, dict) else {"ok": True}
+    except Exception as ex:
+        res = {"ok": False, "error": str(ex)}
+    ok = bool(res.get("ok", True))
+    ev = {"type": "tool_result", "id": tid, "name": name, "label": label, "ok": ok, "summary": res.get("summary") or (res.get("error") if not ok else label + " 完成")}
+    if res.get("state"):
+        ev["state"] = res["state"]
+    if res.get("info"):
+        ev["info"] = res["info"]
+    emit(ev)
+    return res
+
+
+def _component_detail_text(c: dict[str, Any]) -> str:
+    pads = c.get("pads") or []
+    by_net: dict[str, list[str]] = defaultdict(list)
+    for p in pads:
+        by_net[p.get("net") or "NC"].append(f"{p.get('number')}")
+    net_lines = []
+    for net, nums in by_net.items():
+        if net == "NC":
+            net_lines.append(f"- 未分配网络：焊盘 {', '.join(nums)}")
+        else:
+            net_lines.append(f"- `{net}`：焊盘 {', '.join(nums)}")
+    lines = [
+        f"**{c.get('designator')} · {c.get('value') or c.get('name') or '—'}**",
+        "",
+        f"- 封装：`{c.get('footprint') or '—'}`，位于{'顶层' if int(c.get('layer', 1)) == 1 else '底层'}",
+        f"- 厂商 / 编号：{c.get('manufacturer') or '—'} / {c.get('supplier_id') or '—'}",
+        f"- 坐标：({_fmt_mm(c.get('x', 0))}, {_fmt_mm(c.get('y', 0))}) mm，旋转 {round(float(c.get('rotation') or 0))}°",
+        "",
+        "**焊盘与网络**",
+        *net_lines[:14],
+        "",
+    ]
+    if len(pads) > 14:
+        lines.insert(-2, f"- …共 {len(pads)} 个焊盘")
+    # 简短建议
+    designator = str(c.get("designator") or "")
+    pads_nets = {p.get("net") for p in pads}
+    tips = []
+    if designator.upper().startswith("C"):
+        tips.append("去耦 / 滤波电容：优先确认它靠近对应 IC 的电源引脚，回流路径尽量短。")
+        if "GND" in pads_nets:
+            tips.append("GND 焊盘建议就近打过孔连接到地平面，减小回流电感。")
+    elif designator.upper().startswith(("U", "IC")):
+        tips.append("IC 器件：逐个核对电源引脚的去耦电容与未连接引脚，确认是否有意悬空。")
+    elif designator.upper().startswith("R"):
+        tips.append("电阻：确认阻值与功耗满足电路要求，特别是栅极驱动 / 采样 / 上拉场景。")
+    elif designator.upper().startswith("Q"):
+        tips.append("功率 MOSFET：重点关注栅极驱动回路面积、漏源极走线宽度与散热铺铜。")
+    else:
+        tips.append("建议结合网络表核对各焊盘连接，并对照原理图确认器件参数。")
+    lines.append("**建议**")
+    lines += [f"- {t}" for t in tips]
+    return "\n".join(lines)
+
+
+def _offline_demo_chat(
+    messages: list[dict[str, Any]],
+    snapshot: dict[str, Any],
+    tool_executor: Callable[[str, dict[str, Any]], dict[str, Any]],
+    emit: Callable[[dict[str, Any]], None],
+) -> None:
+    snap = snapshot or {}
+    comps = snap.get("components") or []
+    nets = snap.get("nets") or []
+    comp_by_des = {str(c.get("designator", "")).upper(): c for c in comps}
+    user_msg = ""
+    for m in reversed(messages or []):
+        if m.get("role") == "user" and isinstance(m.get("content"), str):
+            user_msg = m["content"]
+            break
+    q = user_msg.strip()
+    qlow = q.lower()
+    tool_seq = 0
+    _emit_text(emit, OFFLINE_TAG, 0.004)
+
+    # 1) 询问某个具体位号
+    des_match = re.search(r"\b(U|IC|R|C|L|Q|J|D|Y|SW|LED|F|MH)\d+\b", q, re.I)
+    if des_match:
+        des = des_match.group(0).upper()
+        comp = comp_by_des.get(des)
+        if comp:
+            tool_seq += 1
+            _demo_tool(emit, tool_executor, "select_component", {"designator": des}, tool_seq)
+            _emit_text(emit, _component_detail_text(comp) + "\n\n> 在已配置 AI 的情况下，可以继续追问该器件的布局、去耦、走线或替代料建议。", 0.004)
+            emit({"type": "done"})
+            return
+
+    # 2) 审查 / 检查 / DRC
+    if any(k in qlow for k in ("审查", "检查", "分析", "drc", "问题", "风险", "review", "check")):
+        tool_seq += 1
+        _demo_tool(emit, tool_executor, "run_drc", {}, tool_seq)
+        # 工具的 DRC 结果会直接更新 snapshot（同一字典对象），这里读到的是最新结果
+        cur = snap
+        checks = cur.get("checks") or []
+        drc = cur.get("drc") or {}
+        stats = cur.get("stats") or {}
+        title = cur.get("board") or "当前板图"
+        lines = [f"**{title} · 快速预检结论**", ""]
+        info = "，".join(
+            f"{c.get('designator')}（{c.get('value')}）" for c in comps[:3] if c.get("designator")
+        )
+        lines.append(
+            f"板图共 **{stats.get('components', 0)} 个器件 / {stats.get('nets', 0)} 个网络**，"
+            f"走线 {stats.get('tracks', 0)} 段，DRC 违规 **{drc.get('total', 0)} 项**。"
+            + (f" 另外，演示板包含 {info} 等器件，便于体验点选联动。" if cur.get("source") == "demo" else "")
+        )
+        lines.append("")
+        lines.append("**优先处理**")
+        icon = {"pass": "✅", "warn": "⚠️", "error": "❌", "info": "ℹ️"}
+        for c in checks:
+            lines.append(f"- {icon.get(c.get('status'), '•')} **{c.get('title')}**：{c.get('detail')}")
+        viols = drc.get("violations") or []
+        if viols:
+            lines.append("")
+            lines.append("**DRC 违规条目（前 5 条）**")
+            for i, v in enumerate(viols[:5], start=1):
+                x = f"({ _fmt_mm(v['x']) }, {_fmt_mm(v['y'])}) mm" if v.get("x") is not None and v.get("y") is not None else ""
+                lines.append(f"{i}. **{v.get('type_label') or v.get('type')}** · {v.get('designator') or '—'} {x} — {v.get('explanation') or ''}")
+            if len(viols) > 5:
+                lines.append(f"- 其余 {len(viols) - 5} 条可在“审查”页查看。")
+        lines.append("")
+        lines.append("**建议下一步**")
+        lines.append("- 在“审查”页点击任一违规条目，可直接在板图中定位；在嘉立创 EDA 中改完后点击“同步板图”。")
+        lines.append("- 需要更深入的电源完整性、信号完整性与布局建议时，请在设置中配置 AI API。")
+        _emit_text(emit, "\n".join(lines), 0.004)
+        emit({"type": "done"})
+        return
+
+    # 3) 电源相关
+    if any(k in qlow for k in ("电源", "供电", "power", "vcc", "vdd", "5v", "3v3", "12v", "3.3v")):
+        power_nets = [n for n in nets if is_power_net(n.get("name", "")) and n.get("name") != "GND"]
+        target = None
+        for token in ("+12v", "+5v", "+3v3", "3v3", "5v", "12v", "vcc", "vdd", "vin"):
+            for n in power_nets:
+                if token in n.get("name", "").lower():
+                    target = n
+                    break
+            if target:
+                break
+        if not target and power_nets:
+            target = sorted(power_nets, key=lambda n: -(n.get("pin_count") or 0))[0]
+        if target:
+            tool_seq += 1
+            _demo_tool(emit, tool_executor, "highlight_net", {"net": target["name"]}, tool_seq)
+            lines = [f"**电源网络概览**（已高亮 `{target['name']}`）", ""]
+            lines.append("| 网络 | 焊盘数 | 走线段数 | 走线总长 | 最细线宽 |")
+            lines.append("| --- | --- | --- | --- | --- |")
+            for n in power_nets[:8]:
+                w = f"{n.get('min_width_mm')} mm" if n.get("min_width") is not None else "—（铺铜/无走线）"
+                lines.append(f"| {n['name']} | {n.get('pin_count', 0)} | {n.get('track_count', 0)} | {n.get('length_mm', 0)} mm | {w} |")
+            lines.append("")
+            power_checks = [c for c in (snap.get("checks") or []) if c.get("id") in ("power_width", "decoupling")]
+            for c in power_checks:
+                lines.append(f"- **{c.get('title')}**：{c.get('detail')}")
+            t = target
+            pins = "、".join(f"{p['designator']}-{p['pad']}" for p in (t.get("pins") or [])[:10])
+            lines.append("")
+            lines.append(f"`{t['name']}` 连接到：{pins}{'…' if t.get('pin_count', 0) > 10 else ''}。若为电机驱动等大电流场景，建议主干走线 ≥ 1 mm 或使用整片铺铜，并保证回流路径短而宽。")
+            _emit_text(emit, "\n".join(lines), 0.004)
+            emit({"type": "done"})
+            return
+
+    # 4) GND / 地 / 未连接网络
+    if any(k in qlow for k in ("gnd", "地", "未连接", "飞线", "单焊盘", "连通")):
+        gnd = next((n for n in nets if n.get("name", "").upper() == "GND"), None)
+        tool_seq += 1
+        if gnd:
+            _demo_tool(emit, tool_executor, "highlight_net", {"net": "GND"}, tool_seq)
+        singles = [n for n in nets if n.get("pin_count") == 1]
+        lines = []
+        if gnd:
+            lines.append(f"**GND 网络**：{gnd.get('pin_count', 0)} 个焊盘，{gnd.get('track_count', 0)} 段走线，总长 {gnd.get('length_mm', 0)} mm；已在高亮。")
+        if singles:
+            lines.append("")
+            lines.append("**仅有 1 个焊盘的网络**（可能是未完成布线或有意悬空）：")
+            for n in singles[:8]:
+                p = (n.get("pins") or [{}])[0]
+                lines.append(f"- `{n['name']}`：{p.get('designator')}-{p.get('pad')}")
+        else:
+            lines.append("没有发现只连接 1 个焊盘的网络。")
+        lines.append("")
+        lines.append("**检查建议**：在嘉立创 EDA 中开启飞线显示，确认所有 GND 焊盘都有就近过孔或铺铜连接；底层 / 顶层地平面尽量完整，避免被长走线割裂。")
+        _emit_text(emit, "\n".join(lines), 0.004)
+        emit({"type": "done"})
+        return
+
+    # 5) 默认：板图概览 + 使用提示
+    stats = snap.get("stats") or {}
+    drc = snap.get("drc") or {}
+    lines = [
+        "**当前板图概览**",
+        "",
+        f"- 工程：{snap.get('title') or '—'}，板子：{snap.get('board') or '—'}",
+        f"- 板框：{stats.get('board_w_mm')} × {stats.get('board_h_mm')} mm，{stats.get('layer_count')} 层",
+        f"- {stats.get('components', 0)} 个器件 · {stats.get('nets', 0)} 个网络 · {stats.get('tracks', 0)} 段走线（{stats.get('track_length_mm', 0)} mm）· {stats.get('vias', 0)} 个过孔",
+        f"- DRC 当前 {drc.get('total', 0)} 项违规",
+        "",
+        "**你可以这样问我**（离线演示会按关键词给出固定示例；配置 AI API 后可进行真正的上下文推理）",
+        "- “全面审查这块板” — 汇总 DRC 与规则预检结果",
+        "- “检查电源网络” — 高亮电源网络并列出走线宽度",
+        "- “解释 U3” 或任意位号 — 自动选中器件并给出焊盘 / 网络摘要",
+        "- “GND 有没有未连接” — 检查单焊盘网络",
+        "",
+        "配置入口：右上角 **设置 → AI 接口**，或左侧 **连接** 页。你的 API Key 只保存在本机。",
+    ]
+    _emit_text(emit, "\n".join(lines), 0.004)
+    emit({"type": "done"})

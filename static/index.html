@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PCB Copilot · AI PCB 本地工作台</title>
+  <link rel="icon" href="/favicon.ico">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<!-- ===================== SVG 图标精灵 ===================== -->
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+  <defs>
+    <linearGradient id="logoGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffb866"/><stop offset="0.55" stop-color="#ff8a43"/><stop offset="1" stop-color="#2dd4bf"/>
+    </linearGradient>
+  </defs>
+  <symbol id="i-overview" viewBox="0 0 24 24"><rect x="3" y="3" width="7.5" height="7.5" rx="1.8"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.8"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.8"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.8"/></symbol>
+  <symbol id="i-board" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="2.2"/><path d="M8 3.5v17M16 3.5v17M3.5 8.5h17M3.5 15.5h17"/></symbol>
+  <symbol id="i-review" viewBox="0 0 24 24"><path d="M12 3l7.5 3v6c0 4.6-3.1 7.9-7.5 9.3C7.6 19.9 4.5 16.6 4.5 12V6L12 3z"/><path d="M8.8 12.2l2.2 2.1 4.3-4.4"/></symbol>
+  <symbol id="i-bom" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.2"/><path d="M3 9.5h18M9.5 9.5V20"/><path d="M5.5 13h1.8M5.5 16.3h1.8"/></symbol>
+<symbol id="i-inventory" viewBox="0 0 24 24"><path d="M3.5 7.8L12 3.2l8.5 4.6v8.4L12 20.8l-8.5-4.6V7.8z"/><path d="M3.5 7.8L12 12.4l8.5-4.6M12 12.4v8.4"/><path d="M7.8 5.5l8.4 4.5"/></symbol>
+  <symbol id="i-connect" viewBox="0 0 24 24"><path d="M10 13.5a4.6 4.6 0 006.5 0l2.2-2.2a4.6 4.6 0 00-6.5-6.5l-1.1 1.1"/><path d="M14 10.5a4.6 4.6 0 00-6.5 0l-2.2 2.2a4.6 4.6 0 006.5 6.5l1.1-1.1"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h2M10 12h10M4 18h7M15 18h5"/><circle cx="16" cy="6" r="2.2"/><circle cx="8" cy="12" r="2.2"/><circle cx="13" cy="18" r="2.2"/></symbol>
+  <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M11 3.5l1.8 4.7 4.7 1.8-4.7 1.8L11 16.5l-1.8-4.7L4.5 10l4.7-1.8L11 3.5z"/><path d="M18.5 14.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20.5 12a8.5 8.5 0 11-2.5-6"/><path d="M20.5 3.5V9h-5.5"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2.5L4.5 14H11l-1 7.5L18.5 10H12l1-7.5z"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M21.5 2.5L10.8 13.2"/><path d="M21.5 2.5l-6.7 19-4-8.3-8.3-4 19-6.7z"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  <symbol id="i-fit" viewBox="0 0 24 24"><path d="M8.5 3.5H5.5a2 2 0 00-2 2v3M15.5 3.5h3a2 2 0 012 2v3M8.5 20.5h-3a2 2 0 01-2-2v-3M15.5 20.5h3a2 2 0 002-2v-3"/><rect x="8.5" y="8.5" width="7" height="7" rx="1.4"/></symbol>
+  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V8.5a2 2 0 012-2h3.5L9.5 4h5l2 2.5H20a2 2 0 012 2V19z"/><circle cx="12" cy="13" r="3.8"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3l9.5 4.8L12 12.6 2.5 7.8 12 3z"/><path d="M2.5 12.2l9.5 4.8 9.5-4.8"/><path d="M2.5 16.5l9.5 4.8 9.5-4.8"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20.5 20.5l-4.2-4.2"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M20.5 15v4a2 2 0 01-2 2h-13a2 2 0 01-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6.5L9.2 17.3 4 12.1"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 4L2 18a2 2 0 001.7 3h16.6a2 2 0 001.7-3L13.7 4a2 2 0 00-3.4 0z"/><path d="M12 9.5v4M12 17h.01"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.2"/><path d="M12 16.5V11M12 7.8h.01"/></symbol>
+  <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M4.5 12h15M13 5.5l6.5 6.5L13 18.5"/></symbol>
+  <symbol id="i-arrow-up-right" viewBox="0 0 24 24"><path d="M7 17L17 7M7.5 7H17v9.5"/></symbol>
+  <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2.4"/><rect x="9.2" y="9.2" width="5.6" height="5.6" rx="1"/><path d="M9 1.5V5M15 1.5V5M9 19v3.5M15 19v3.5M1.5 9H5M1.5 15H5M19 9h3.5M19 15h3.5"/></symbol>
+  <symbol id="i-route" viewBox="0 0 24 24"><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="5.5" r="2.5"/><path d="M8 18.5h6.5a3.5 3.5 0 003.5-3.5V8.5"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.8 12.2L20.5 2.5M16.5 6.5l3 3M13.8 9.2l2.3 2.3"/></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24"><path d="M18 13.5v5.5a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h5.5"/><path d="M14.5 3h6.5v6.5M10 14L21 3"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3.5 6.5h17M9 6.5V4h6v2.5M18.5 6.5l-1 13.5h-11l-1-13.5M10 11v5.5M14 11v5.5"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.8-7.2 10-7.2S22 12 22 12s-3.8 7.2-10 7.2S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M3 3l18 18M10.6 5.1A11 11 0 0112 5c6.2 0 10 7 10 7a17.4 17.4 0 01-3.2 4.2M6.5 6.8A16.6 16.6 0 002 12s3.8 7 10 7a10.4 10.4 0 005.2-1.4"/><path d="M9.9 9.9a3 3 0 004.2 4.2"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M21.5 19a2 2 0 01-2 2h-15a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h8a2 2 0 012 2v11z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2.5H6.5a2 2 0 00-2 2v15a2 2 0 002 2h11a2 2 0 002-2V8L14 2.5z"/><path d="M14 2.5V8h5.5M8.5 13h7M8.5 17h5"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5.2l3.4 2"/></symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4L16.5 3.5z"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5l12 7.5-12 7.5v-15z"/></symbol>
+  <symbol id="i-command" viewBox="0 0 24 24"><path d="M9 6V5a3 3 0 10-3 3h12a3 3 0 10-3-3v14a3 3 0 103-3H6a3 3 0 10 3 3V6z"/></symbol>
+  <symbol id="i-clipboard" viewBox="0 0 24 24"><rect x="5" y="4.5" width="14" height="17" rx="2.2"/><path d="M9 4.5V3h6v1.5M8.8 10.5h6.4M8.8 14.5h6.4M8.8 18h4"/></symbol>
+  <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 2v6M15 2v6M6 8h12v3.5a6 6 0 01-12 0V8zM12 17.5V22"/></symbol>
+  <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M3.5 12a8.5 8.5 0 0114.8-5.7L21 9M21 3.5V9h-5.5"/><path d="M20.5 12a8.5 8.5 0 01-14.8 5.7L3 15M3 20.5V15h5.5"/></symbol>
+  <symbol id="i-chevron-up" viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></symbol>
+  <symbol id="i-think" viewBox="0 0 24 24"><path d="M9.5 18h5M10.5 21h3M12 3a6.5 6.5 0 00-4.2 11.5c.8.7 1.2 1.5 1.2 2.5h6c0-1 .4-1.8 1.2-2.5A6.5 6.5 0 0012 3z"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><path d="M4 9h16M4 15h16M9 4v16M15 4v16"/></symbol>
+</svg>
+
+<!-- ===================== 应用外壳 ===================== -->
+<div id="app" class="app">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">
+        <svg viewBox="0 0 40 40" aria-hidden="true">
+          <rect x="1" y="1" width="38" height="38" rx="12" fill="#0c1424" stroke="rgba(255,255,255,0.12)"/>
+          <path d="M10 14.5h9.5a4.5 4.5 0 010 9H14v6" fill="none" stroke="url(#logoGrad)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="10" cy="14.5" r="2.6" fill="#ffb866"/><circle cx="14" cy="29.5" r="2.6" fill="#2dd4bf"/>
+          <path d="M24.5 21l4.2 4.2M28.7 21l-4.2 4.2" stroke="#e8eefc" stroke-width="2" stroke-linecap="round" opacity="0.85"/>
+          <circle cx="30.5" cy="11" r="2.2" fill="#ffb866" opacity="0.9"/>
+        </svg>
+      </div>
+      <div class="brand-text">
+        <div class="brand-name">PCB Copilot</div>
+        <div class="brand-sub">AI PCB 本地工作台</div>
+      </div>
+    </div>
+    <button class="project-switch" id="projectSwitch" type="button" title="切换工程 / 打开本地工程">
+      <span class="project-ico"><svg class="ic"><use href="#i-cpu"/></svg></span>
+      <span class="project-meta">
+        <span class="project-title" id="topProjectTitle">载入中…</span>
+        <span class="project-sub" id="topProjectSub">—</span>
+      </span>
+      <span class="source-badge" id="topSourceBadge">—</span>
+      <svg class="ic project-chevron"><use href="#i-chevron-down"/></svg>
+    </button>
+    <div class="topbar-right">
+      <button class="status-pill" id="jlcPill" type="button" title="嘉立创 EDA 连接状态">
+        <span class="status-dot"></span><span class="status-pill-text" id="jlcPillText">嘉立创 EDA</span>
+      </button>
+      <button class="status-pill" id="aiPill" type="button" title="AI 接口状态">
+        <span class="status-dot"></span><span class="status-pill-text" id="aiPillText">AI 未配置</span>
+      </button>
+      <button class="icon-btn top-settings" id="btnSettings" type="button" title="设置">
+        <svg class="ic"><use href="#i-settings"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <aside class="rail" aria-label="主导航">
+    <nav class="rail-nav" id="railNav">
+      <button class="rail-item" data-view="overview" type="button"><svg class="ic"><use href="#i-overview"/></svg><span>总览</span></button>
+      <button class="rail-item" data-view="board" type="button"><svg class="ic"><use href="#i-board"/></svg><span>板图</span></button>
+      <button class="rail-item" data-view="review" type="button"><svg class="ic"><use href="#i-review"/></svg><span>审查</span><span class="rail-badge" id="railDrcBadge">0</span></button>
+      <button class="rail-item" data-view="bom" type="button"><svg class="ic"><use href="#i-bom"/></svg><span>物料</span></button>
+      <button class="rail-item" data-view="inventory" type="button" title="库存 · 硬件物料核对清单"><svg class="ic"><use href="#i-inventory"/></svg><span>库存</span><span class="rail-badge zero" id="railInvBadge">0</span></button>
+      <button class="rail-item" data-view="connect" type="button"><svg class="ic"><use href="#i-connect"/></svg><span>连接</span><span class="rail-dot" id="railConnectDot"></span></button>
+    </nav>
+    <div class="rail-bottom">
+      <div class="rail-local" title="所有数据仅保存在本机">
+        <span class="local-dot"></span>
+        <span>LOCAL</span>
+        <small id="railVersion">v0.3</small>
+      </div>
+    </div>
+  </aside>
+
+  <main class="main" id="main">
+    <!-- ===================== 总览 ===================== -->
+    <section class="view" id="view-overview" data-view="overview">
+      <div class="view-scroll" id="overviewContent"></div>
+    </section>
+
+    <!-- ===================== 板图工作台 ===================== -->
+    <section class="view view-board" id="view-board" data-view="board">
+      <aside class="board-side" id="boardSide"></aside>
+      <div class="board-stage">
+        <div class="stage-toolbar">
+          <div class="toolbar-left">
+            <div class="segmented" id="viewModeSeg">
+              <button type="button" data-mode="analysis" class="active"><svg class="ic"><use href="#i-layers"/></svg>分析视图</button>
+              <button type="button" data-mode="capture"><svg class="ic"><use href="#i-camera"/></svg>嘉立创原图</button>
+            </div>
+            <span class="toolbar-note" id="stageModeNote">实时重绘 · 可点选 / 高亮</span>
+          </div>
+          <div class="toolbar-right">
+            <button class="btn ghost sm" id="btnStageCapture" type="button" title="截取嘉立创 EDA 中的原图"><svg class="ic"><use href="#i-camera"/></svg><span>截图</span></button>
+            <button class="btn ghost sm" id="btnSyncBoard" type="button" title="从嘉立创 EDA 重新同步板图"><svg class="ic"><use href="#i-refresh"/></svg><span>同步板图</span></button>
+          </div>
+        </div>
+        <div class="canvas-wrap" id="canvasWrap">
+          <canvas id="pcbCanvas"></canvas>
+          <img id="captureImg" class="capture-img hidden" alt="嘉立创 EDA 板图画面">
+          <div class="capture-empty hidden" id="captureEmpty">
+            <div class="capture-empty-inner">
+              <svg class="ic"><use href="#i-camera"/></svg>
+              <strong>还没有嘉立创原图</strong>
+              <span>连接嘉立创 EDA 并同步后，可在这里查看嘉立创 EDA 的实时渲染画面。</span>
+              <button class="btn primary sm" type="button" data-action="go-connect">前往连接中心</button>
+            </div>
+          </div>
+          <div class="canvas-source-chip" id="canvasSourceChip"></div>
+          <div class="canvas-tooltip hidden" id="canvasTooltip"></div>
+          <div class="canvas-zoom">
+            <button type="button" id="btnZoomIn" title="放大"><svg class="ic"><use href="#i-plus"/></svg></button>
+            <button type="button" id="btnZoomOut" title="缩小"><svg class="ic"><use href="#i-minus"/></svg></button>
+            <button type="button" id="btnZoomFit" title="适应板框"><svg class="ic"><use href="#i-fit"/></svg></button>
+          </div>
+          <div class="canvas-hud">
+            <span id="hudCoords">X — · Y —</span><i></i><span id="hudZoom">缩放 —</span><i></i><span id="hudLayers">—</span>
+          </div>
+          <div class="canvas-hint" id="canvasHint">滚轮缩放 · 拖拽平移 · 点击选中器件</div>
+          <div class="stage-loading hidden" id="stageLoading">
+            <div class="loader-ring"></div>
+            <strong id="stageLoadingTitle">正在同步板图…</strong>
+            <span id="stageLoadingSub">读取器件、网络、走线与 DRC 数据</span>
+          </div>
+        </div>
+        <div class="inspector-bar" id="inspectorBar"></div>
+      </div>
+      <aside class="ai-panel" id="aiPanel">
+        <div class="ai-head">
+          <div class="ai-head-main">
+            <div class="ai-avatar"><svg class="ic"><use href="#i-sparkles"/></svg></div>
+            <div>
+              <div class="ai-title">AI 副驾 <span class="ai-beta">PCB</span></div>
+              <div class="ai-sub" id="aiSub">板图上下文已注入</div>
+            </div>
+          </div>
+          <span class="ai-model-pill" id="aiModelPill">—</span>
+        </div>
+        <button class="ai-offline-banner hidden" id="aiOfflineBanner" type="button">
+          <svg class="ic"><use href="#i-key"/></svg>
+          <span>尚未配置 AI API，当前为<strong>离线演示回答</strong> · 点击配置</span>
+          <svg class="ic arrow"><use href="#i-arrow-right"/></svg>
+        </button>
+        <div class="ai-messages" id="aiMessages"></div>
+        <div class="ai-composer">
+          <div class="quick-prompts" id="quickPrompts"></div>
+          <div class="composer-box" id="composerBox">
+            <textarea id="chatInput" rows="1" placeholder="问点什么，例如：帮我审查这块板的电源与地…"></textarea>
+            <button class="send-btn" id="btnSend" type="button" title="发送 (Enter)">
+              <svg class="ic"><use href="#i-send"/></svg>
+            </button>
+          </div>
+          <div class="composer-foot">
+            <span><svg class="ic"><use href="#i-info"/></svg>AI 可能会出错，请结合原理图与嘉立创 DRC 核对</span>
+            <span class="ctx-chip" id="ctxChip">上下文：整板</span>
+          </div>
+        </div>
+      </aside>
+    </section>
+
+    <!-- ===================== 设计审查 ===================== -->
+    <section class="view" id="view-review" data-view="review">
+      <div class="view-scroll" id="reviewContent"></div>
+    </section>
+
+    <!-- ===================== 物料清单 ===================== -->
+    <section class="view" id="view-bom" data-view="bom">
+      <div class="view-scroll" id="bomContent"></div>
+    </section>
+
+    <!-- ===================== 库存（内嵌硬件物料核对清单） ===================== -->
+    <section class="view" id="view-inventory" data-view="inventory">
+      <div class="view-scroll" id="inventoryContent"></div>
+    </section>
+
+    <!-- ===================== 连接中心 ===================== -->
+    <section class="view" id="view-connect" data-view="connect">
+      <div class="view-scroll" id="connectContent"></div>
+    </section>
+  </main>
+</div>
+
+<div id="modalRoot"></div>
+<div id="toastRoot" class="toast-root"></div>
+
+<script src="/app.js"></script>
+</body>
+</html>
