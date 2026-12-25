@@ -4,6 +4,11 @@
 > 仓库：https://github.com/B612-shelter/PCB_Copilot
 > 本文件按版本持续记录迭代内容，配合 GitHub 提交历史作为连续开发记录。
 
+## 2026-12-25 · v0.3.2 补充 — 内置 EasyEDA API Skill
+
+- 新增 `skills/easyeda-api/`：嘉立创官方 EasyEDA Pro API Skill（v1.0.3，MIT，作者 JLCEDA），包含 120 个 API 类、62 个枚举、70 个接口的完整参考、扩展开发指南与 Node.js WebSocket Bridge（`scripts/bridge-server.mjs`，端口 49620–49629）。
+- 不提交 `node_modules/`（已在 `skills/easyeda-api/.gitignore` 忽略），首次使用在 `skills/easyeda-api/` 下执行 `npm install` 即可；使用说明已补充到 README 第 5 节。
+
 ## 2026-12-25 · v0.3.2 — 库存台账精简
 
 - 库存台账「名称（器件类型）」列改为显示器件类型（如 `10uH` → 功率电感、`100nF` → 贴片电容(MLCC)、`SS34` → 肖特基二极管），优先采用立创核验结果，未核验的按原名称 / 数值 / 型号 / 封装本地推断。

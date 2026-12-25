@@ -10,7 +10,7 @@
 
 *总览界面：内置合成演示板 LumenDrive-M1，离线演示状态。*
 
-**版本**：v0.3.2（库存台账名称列改为显示器件类型；精简台账列与顶部统计，保留最近更新） · **平台**：Windows 10/11 · **依赖**：Python 3.10+（标准库即可运行；导入/导出 `.xlsx` 需要 `openpyxl`，可执行 `pip install -r requirements.txt`，CSV 与已有 JSON 数据不依赖它）
+**版本**：v0.3.2（库存台账名称列改为显示器件类型；精简台账列与顶部统计，保留最近更新；内置 EasyEDA API Skill） · **平台**：Windows 10/11 · **依赖**：Python 3.10+（标准库即可运行；导入/导出 `.xlsx` 需要 `openpyxl`，可执行 `pip install -r requirements.txt`，CSV 与已有 JSON 数据不依赖它）
 
 ---
 
@@ -238,6 +238,30 @@ python app.py --port 8765
 
 打开 **设置 → 嘉立创 EDA**，关闭 **「允许 AI 提议修改板图（受控写入）」**：之后 AI 的 `propose_component_change` 会被拒绝，只能做分析与只读 MCP 查询。已有的待确认变更也不能再执行。
 
+### 配套 Skill：EasyEDA API（v0.3.2 新增）
+
+仓库内置了嘉立创官方 **EasyEDA API Skill**（`skills/easyeda-api/`，版本 v1.0.3，MIT，作者 JLCEDA）。它独立于工作台内置的 MCP 通道，面向 Claude Code、Codex、Cursor 等支持 Agent Skills 的 AI 工具，提供：
+
+- **完整 API 参考**：120 个 API 类、62 个枚举、70 个接口、19 个类型别名（`references/`），覆盖 `DMT_*` 工程/文档、`PCB_*`、`SCH_*`、`LIB_*`、`SYS_*` 等模块；
+- **扩展开发文档**：扩展创建、市场发布、API 调用、稳定性、错误处理与国际化（`guide/`、`user-guide/`）；
+- **WebSocket Bridge**：`scripts/bridge-server.mjs` 在 `49620–49629` 端口区间自动选端口，桥接 AI 工具与正在运行的嘉立创 EDA 专业版客户端，可直接在 EDA 中执行 `eda.*` 代码。
+
+**使用方式**（需要 Node.js 18+）：
+
+1. 在嘉立创 EDA 专业版中安装并启用 `run-api-gateway.eext` 扩展（下载：<https://ext.lceda.cn/item/oshwhub/run-api-gateway>）；
+2. 在仓库根目录执行：
+
+   ```bash
+   cd skills/easyeda-api
+   npm install
+   node scripts/bridge-server.mjs
+   ```
+
+   `node_modules/` 不随仓库提交，首次使用需先 `npm install`；
+3. 检查连接：`curl http://127.0.0.1:49620/health`，然后即可通过 `POST /execute` 在嘉立创 EDA 中执行代码。
+
+> 详细触发词、API 查询方法与代码示例见 [`skills/easyeda-api/SKILL.md`](skills/easyeda-api/SKILL.md)。
+
 ---
 
 ## 6. 目录结构
@@ -259,6 +283,8 @@ PCB_Copilot/
 │  ├─ mcp.py                 嘉立创官方 MCP 客户端（纯标准库，托管 lceda-pro --mcp http）
 │  ├─ inventory.py           库存工作区后端：清单导入/核对、库存台账、采购入库、导出、立创核验（v0.3）
 │  └─ jlc_snapshot.js        在嘉立创会话中提取 PCB 快照的脚本
+├─ skills/
+│  └─ easyeda-api/          嘉立创官方 EasyEDA API Skill（API 参考 + WebSocket Bridge，v1.0.3）
 ├─ static/                   前端（原生 HTML/CSS/JS，无构建步骤）
 │  ├─ index.html
 │  ├─ app.css
@@ -416,6 +442,8 @@ v0.2 为全量快照，常规双面板通常在数秒内完成。超大板（上
 **v0.3.1 修复与增强**：板图工作台左栏新增「API 余额」卡片，通过 `GET /api/ai/balance` 查询 DeepSeek `/user/balance`，显示总余额、充值/赠金拆分与更新时间，支持手动刷新和 5 分钟自动刷新；余额低于 5 元橙色预警、低于 2 元或不可用红色预警并弹出提示（非 DeepSeek 服务商优雅降级为「不支持查询」）。AI 副驾改为原位 DOM 更新，不再整条重建消息节点或重置打字动画，修复流式回答时回答框持续闪烁；点击停止后立即结束思考/工具/打字动画，思考状态显示「已暂停思考」，正在运行的工具标记为「已停止」。默认最大输出 tokens 提高到 32768（可设置范围 128–393216，旧配置 ≤2048 的思考型模型自动按 16384 生效），并区分 `finish_reason=length`，提示调大「最大输出 tokens」，不再误报「模型没有返回文本内容」。
 
 **v0.3.2 库存台账精简**：库存台账「名称（器件类型）」列改为显示器件类型（如 10uH → 功率电感、100nF → 贴片电容(MLCC)、SS34 → 肖特基二极管），并优先采用立创核验结果，未核验的按原名称 / 数值 / 型号 / 封装本地推断；内部库存匹配键仍保留原名称，不会破坏已有库存。台账表精简为「序号 / 名称（器件类型）/ 规格型号 / 封装 / 厂家 / 库存状态 / 最近更新 / 操作」，删除数值列与起订 / 递增列；台账顶部只保留「最近更新」，台账页隐藏库存合计、物料种数、欠料、零库存等统计卡片；导出的库存表同步为新列结构。
+
+**EasyEDA API Skill**：仓库新增 `skills/easyeda-api/`（嘉立创官方 EasyEDA Pro API Skill v1.0.3，MIT），包含完整 API 参考文档、扩展开发指南与 Node.js WebSocket Bridge（`scripts/bridge-server.mjs`，端口 49620–49629），供支持 Agent Skills 的 AI 工具直接加载使用，详见第 5 节。
 
 **后续可以接着做**：
 
