@@ -4,6 +4,14 @@
 > 仓库：https://github.com/B612-shelter/PCB_Copilot
 > 本文件按版本持续记录迭代内容，配合 GitHub 提交历史作为连续开发记录。
 
+## 2026-12-25 · v0.3.3 — 内置 EasyEDA API Skill 接入工作台
+
+- 将嘉立创官方 `easyeda-api` Skill（v1.0.3，MIT）真正接入本地 PCB Copilot：`skills/easyeda-api/` 随项目分发，新增 `core/easyeda_skill.py` 负责元数据、文档索引、Bridge 托管与端口探测。
+- 连接中心新增「CONNECTOR 04 · SKILL」卡片：显示 Skill 版本、287 篇 Markdown 文档规模（120 类 / 62 枚举 / 70 接口 / 19 类型别名 / 13 篇开发指南）、Node.js 与 `ws` 依赖、Bridge 端口 / PID、嘉立创 EDA 扩展连接状态，支持一键启动 / 停止 Bridge。
+- AI 副驾新增只读工具 `easyeda_skill`（`action=search / read / status`）：按关键词检索并精读内置 API 参考、扩展开发文档与 Bridge 用法，避免把整包文档塞进提示词；修改板图仍走 `propose_component_change` 受控写入。
+- 新增接口 `GET /api/skills/easyeda/status`、`POST /api/skills/easyeda/start`、`POST /api/skills/easyeda/stop`；`/api/bootstrap`、`/api/jlc/status` 返回 `easyeda_skill` 状态。
+- 实测：Bridge 启动后监听 `127.0.0.1:49620`，`/health` 返回 `easyeda-bridge`，停止后端口释放；连接中心卡片启停与 `easyeda_skill` 检索 / 读取均已验证。
+
 ## 2026-12-25 · v0.3.2 补充 — 内置 EasyEDA API Skill
 
 - 新增 `skills/easyeda-api/`：嘉立创官方 EasyEDA Pro API Skill（v1.0.3，MIT，作者 JLCEDA），包含 120 个 API 类、62 个枚举、70 个接口的完整参考、扩展开发指南与 Node.js WebSocket Bridge（`scripts/bridge-server.mjs`，端口 49620–49629）。

@@ -1008,6 +1008,16 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .mcp-grid { margin-top: 0; }
 .mcp-tools { display: flex; flex-wrap: wrap; gap: 7px; }
 .mcp-tool-chip { display: inline-flex; align-items: center; padding: 4px 9px; border-radius: 8px; border: 1px solid rgba(91, 157, 255, 0.26); background: rgba(91, 157, 255, 0.08); color: #b6cdf0; font-size: 11.5px; }
+
+/* ==========================================================================
+   v0.3.3 · 内置 EasyEDA API Skill
+   ========================================================================== */
+.cc-ico.skill { background: linear-gradient(145deg, rgba(167, 139, 250, 0.2), rgba(91, 157, 255, 0.1)); color: #c4b5fd; border-color: rgba(167, 139, 250, 0.32); }
+.skill-grid { margin-top: 0; }
+.skill-card { grid-column: 1 / -1; }
+.skill-layout { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: start; }
+.skill-card .mcp-tool-chip { border-color: rgba(167, 139, 250, 0.28); background: rgba(167, 139, 250, 0.08); color: #cfc4f5; }
+@media (max-width: 1020px) { .skill-layout { grid-template-columns: 1fr; } }
 .change-history { display: flex; flex-direction: column; gap: 10px; }
 
 .change-list { display: flex; flex-direction: column; gap: 8px; margin-top: 9px; }

@@ -23,6 +23,7 @@ TOOL_LABELS = {
     "propose_component_change": "提议修改器件",
     "jlc_api_doc": "查询嘉立创 API",
     "jlc_mcp": "嘉立创 MCP",
+    "easyeda_skill": "EasyEDA API Skill",
 }
 
 TOOLS: list[dict[str, Any]] = [
@@ -154,10 +155,33 @@ TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "easyeda_skill",
+            "description": (
+                "检索并阅读工作台内置的 EasyEDA API Skill（嘉立创 EDA 专业版官方扩展 API 参考与开发文档：120 个 API 类、62 个枚举、70 个接口、19 个类型别名，"
+                "以及扩展开发指南和 WebSocket Bridge 说明）。当用户询问 EasyEDA / 嘉立创 EDA 扩展 API、eda.* 类与方法签名、图元/原理图/PCB/库操作、"
+                "扩展清单、事件、调试方法或 Bridge 用法时调用。action=search 按关键词搜索文档并返回命中路径与片段；"
+                "action=read 精读 search 返回的 .md 文档路径（每次最多约 1.4 万字符，过长会截断）；action=status 查看 Skill 与 Bridge 运行状态。"
+                "本工具只读，不会修改板图或工程；真正改板仍需走 propose_component_change。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["search", "read", "status"], "description": "要执行的动作"},
+                    "query": {"type": "string", "description": "action=search 时的关键词，例如 PCB_PrimitiveComponent modify、DRC、扩展清单"},
+                    "path": {"type": "string", "description": "action=read 时的文档路径，必须来自 search 结果，例如 references/classes/PCB_PrimitiveComponent.md"},
+                    "limit": {"type": "integer", "description": "action=search 返回条数，1-10，默认 6"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
 ]
 
 SYSTEM_PROMPT = """你是 PCB Copilot，一名嵌入在本地 PCB 工作台中的资深硬件 / PCB 工程师 AI 副驾。
-你可以看到当前板图的结构化快照，并可通过工具在工作台和嘉立创 EDA 专业版中选中器件、高亮网络、运行实时 DRC、查询嘉立创扩展 API 文档；对器件的修改只能以“待确认变更”的方式提议。
+你可以看到当前板图的结构化快照，并可通过工具在工作台和嘉立创 EDA 专业版中选中器件、高亮网络、运行实时 DRC、查询嘉立创扩展 API 文档，以及检索内置的 EasyEDA API Skill 文档；对器件的修改只能以“待确认变更”的方式提议。
 
 回答要求：
 1. 用中文回答，先给结论，再给依据和可执行建议；用 Markdown 小标题、列表、表格组织内容，避免空泛套话。
@@ -165,7 +189,7 @@ SYSTEM_PROMPT = """你是 PCB Copilot，一名嵌入在本地 PCB 工作台中�
 3. 当问题涉及具体器件、网络或 DRC 条目时，优先调用工具在嘉立创 EDA 和工作台里定位或高亮，方便用户对照画面。每次回答通常调用 1~3 次工具即可，不必强行调用。
 4. 【受控修改】当用户明确要求移动器件、改器件值或改位号时，必须调用 propose_component_change 生成待确认变更；该工具只生成预览，不会立即执行。调用后向用户说明：变更卡片已生成、具体改了什么、为什么，请其核对后点击「确认执行」或「取消」。在用户确认并看到新的工具结果之前，绝不能说已经修改完成或已保存；如果用户只想要建议而没让你动手，就先给建议并询问是否需要生成变更卡片。
 5. 当前受控修改只支持：move（移动/旋转，坐标单位 mm、原点在板框左上角、X 向右 Y 向下）、set_value（改器件值）、set_designator（改位号）。其他修改（走线、增删器件、焊盘、层）暂不支持，遇到时明确说明并给出可执行的手动操作建议。演示板或未连接嘉立创会话时 propose_component_change 会失败，此时要如实说明需要先连接真实工程，不要绕过。
-6. 需要核对嘉立创扩展 API（类名、方法签名）时可调用 jlc_api_doc 或 jlc_mcp 查询，不要凭记忆编造 API；这两个工具只读，不能直接改板。
+6. 需要核对嘉立创扩展 API（类名、方法签名、图元/库操作细节、扩展开发规范、Bridge 用法）时，可调用 easyeda_skill（search/read/status）检索并阅读工作台内置的嘉立创官方 EasyEDA API Skill，也可调用 jlc_api_doc 或 jlc_mcp 查询在线帮助；不要凭记忆编造 API。这些工具都只读，不能直接改板。
 7. 如果板图来源是“内置演示板（合成数据）”，请在第一次回答开头用一句话提醒用户这是演示数据，不代表真实可制造设计。
 8. 回答尽量控制在 600 字以内；复杂审查可以分点给出优先级，不要重复堆砌上下文里已有的全部清单。"""
 

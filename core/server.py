@@ -56,6 +56,7 @@ from .config import (
     save_settings,
 )
 from .demo_board import build_demo_board
+from .easyeda_skill import EasyEdaSkillError, EasyEdaSkillService
 from .jlc import JlcBridge, JlcError
 from .mcp import JlcMcpClient, McpError
 from .inventory import InventoryError, InventoryService
@@ -169,6 +170,7 @@ class AppContext:
         self.settings = load_settings()
         self.bridge = self._make_bridge()
         self.mcp = JlcMcpClient(lambda: self.bridge.resolve_exe())
+        self.easyeda_skill = EasyEdaSkillService()
         self.attached_session: dict[str, Any] | None = None
         self.snapshot: dict[str, Any] = {}
         self.state: dict[str, Any] = {
@@ -280,6 +282,7 @@ class AppContext:
                 "allow_ai_writes": bool((self.settings.get("jlc") or {}).get("allow_ai_writes", True)),
             }
         data["mcp"] = self.mcp.status()
+        data["easyeda_skill"] = self.easyeda_skill.status()
         if include_projects:
             try:
                 data["recent_projects"] = self.bridge.discover_projects(limit=24)
@@ -1257,6 +1260,11 @@ return {{
             except McpError as ex:
                 return {"ok": False, "error": f"嘉立创 MCP 调用失败：{ex.message}", "state": self.state_dict()}
 
+        if name == "easyeda_skill":
+            res = self.easyeda_skill.ai_tool(args)
+            res.setdefault("state", self.state_dict())
+            return res
+
         return {"ok": False, "error": f"未知工具：{name}", "state": self.state_dict()}
 
     # ---------- 直接操作 / 截屏 ----------
@@ -1404,6 +1412,7 @@ class Handler(BaseHTTPRequestHandler):
                     "jlc": self.ctx.jlc_status(include_projects=True),
                     "changes": self.ctx.list_changes(),
                     "inventory": self.ctx.inventory.snapshot(),
+                    "easyeda_skill": self.ctx.easyeda_skill.status(),
                 })
                 return
             if path == "/api/changes":
@@ -1432,6 +1441,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/jlc/status":
                 self._json({"ok": True, **self.ctx.jlc_status(include_projects=True)})
+                return
+            if path == "/api/skills/easyeda/status":
+                self._json({"ok": True, "skill": self.ctx.easyeda_skill.status(force_probe=True)})
                 return
             if path == "/api/jlc/projects":
                 self._json({"ok": True, "projects": self.ctx.bridge.discover_projects(limit=30)})
@@ -1524,6 +1536,18 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/mcp/stop":
                 self.ctx.mcp.stop()
                 self._json({"ok": True, "mcp": self.ctx.mcp.status()})
+                return
+            if path in ("/api/skills/easyeda/start", "/api/skills/easyeda/stop"):
+                start = path.endswith("/start")
+                try:
+                    skill = self.ctx.easyeda_skill.start_bridge() if start else self.ctx.easyeda_skill.stop_bridge()
+                    self._json({"ok": True, "skill": skill})
+                except EasyEdaSkillError as ex:
+                    self._json({
+                        "ok": False,
+                        "error": {"message": ex.message, "code": ex.code},
+                        "skill": self.ctx.easyeda_skill.status(force_probe=True),
+                    })
                 return
             m_ch = re.match(r"^/api/changes/([A-Za-z0-9_-]+)/(confirm|cancel|undo)$", path)
             if m_ch:

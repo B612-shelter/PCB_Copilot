@@ -10,7 +10,7 @@
 
 *总览界面：内置合成演示板 LumenDrive-M1，离线演示状态。*
 
-**版本**：v0.3.2（库存台账名称列改为显示器件类型；精简台账列与顶部统计，保留最近更新；内置 EasyEDA API Skill） · **平台**：Windows 10/11 · **依赖**：Python 3.10+（标准库即可运行；导入/导出 `.xlsx` 需要 `openpyxl`，可执行 `pip install -r requirements.txt`，CSV 与已有 JSON 数据不依赖它）
+**版本**：v0.3.3（内置 EasyEDA API Skill：连接中心技能卡片 + AI 副驾 easyeda_skill 工具 + Bridge 启停托管） · **平台**：Windows 10/11 · **依赖**：Python 3.10+（标准库即可运行；导入/导出 `.xlsx` 需要 `openpyxl`，可执行 `pip install -r requirements.txt`，CSV 与已有 JSON 数据不依赖它）
 
 ---
 
@@ -238,29 +238,20 @@ python app.py --port 8765
 
 打开 **设置 → 嘉立创 EDA**，关闭 **「允许 AI 提议修改板图（受控写入）」**：之后 AI 的 `propose_component_change` 会被拒绝，只能做分析与只读 MCP 查询。已有的待确认变更也不能再执行。
 
-### 配套 Skill：EasyEDA API（v0.3.2 新增）
+### 内置 EasyEDA API Skill（v0.3.3 新增）
 
-仓库内置了嘉立创官方 **EasyEDA API Skill**（`skills/easyeda-api/`，版本 v1.0.3，MIT，作者 JLCEDA）。它独立于工作台内置的 MCP 通道，面向 Claude Code、Codex、Cursor 等支持 Agent Skills 的 AI 工具，提供：
+工作台已把嘉立创官方 **EasyEDA API Skill**（`skills/easyeda-api/`，v1.0.3，MIT，作者 JLCEDA）真正接入本地工具，而不只是放在仓库里：
 
-- **完整 API 参考**：120 个 API 类、62 个枚举、70 个接口、19 个类型别名（`references/`），覆盖 `DMT_*` 工程/文档、`PCB_*`、`SCH_*`、`LIB_*`、`SYS_*` 等模块；
-- **扩展开发文档**：扩展创建、市场发布、API 调用、稳定性、错误处理与国际化（`guide/`、`user-guide/`）；
-- **WebSocket Bridge**：`scripts/bridge-server.mjs` 在 `49620–49629` 端口区间自动选端口，桥接 AI 工具与正在运行的嘉立创 EDA 专业版客户端，可直接在 EDA 中执行 `eda.*` 代码。
+- **连接中心新增「CONNECTOR 04 · SKILL」卡片**：展示 Skill 版本、技能目录、文档规模（120 个 API 类 / 62 个枚举 / 70 个接口 / 19 个类型别名 / 13 篇开发指南，共 287 篇 Markdown）、Node.js 与 `ws` 依赖状态、Bridge 运行端口 / PID、嘉立创 EDA 扩展连接状态；支持一键启动 / 停止 Bridge。
+- **AI 副驾新增只读工具 `easyeda_skill`**：`action=search` 按关键词检索 API 参考、扩展开发指南与 Bridge 文档并返回命中路径和片段；`action=read` 精读指定文档（每次最多约 1.4 万字符）；`action=status` 查看 Skill 与 Bridge 状态。文档按需检索，不会把 287 篇文档整包塞进提示词。
+- **Bridge 托管**：工作台在 `skills/easyeda-api/` 下启动 `node scripts/bridge-server.mjs`（仅监听 `127.0.0.1:49620–49629`），日志写入 `data/easyeda_bridge.log`；Node.js 路径可用环境变量 `PCB_COPILOT_NODE` 覆盖。
+- **安全边界**：`easyeda_skill` 只读；涉及改板仍走既有受控写入流程（`propose_component_change` → 用户确认 → 备份 → 执行 → 校验）。
 
-**使用方式**（需要 Node.js 18+）：
+**在嘉立创 EDA 中使用 Bridge**：在嘉立创 EDA 专业版中安装并启用 `run-api-gateway.eext` 扩展（下载：<https://ext.lceda.cn/item/oshwhub/run-api-gateway>），在连接中心点击「启动 Bridge」，扩展加载后会自动注册到 Bridge；卡片会显示「EDA 已连接」及活动窗口 ID。
 
-1. 在嘉立创 EDA 专业版中安装并启用 `run-api-gateway.eext` 扩展（下载：<https://ext.lceda.cn/item/oshwhub/run-api-gateway>）；
-2. 在仓库根目录执行：
+**HTTP 接口**：`GET /api/skills/easyeda/status`、`POST /api/skills/easyeda/start`、`POST /api/skills/easyeda/stop`；`/api/bootstrap` 与 `/api/jlc/status` 也会返回 `easyeda_skill` 状态。
 
-   ```bash
-   cd skills/easyeda-api
-   npm install
-   node scripts/bridge-server.mjs
-   ```
-
-   `node_modules/` 不随仓库提交，首次使用需先 `npm install`；
-3. 检查连接：`curl http://127.0.0.1:49620/health`，然后即可通过 `POST /execute` 在嘉立创 EDA 中执行代码。
-
-> 详细触发词、API 查询方法与代码示例见 [`skills/easyeda-api/SKILL.md`](skills/easyeda-api/SKILL.md)。
+> 详细触发词、API 查询方法与代码示例见 [`skills/easyeda-api/SKILL.md`](skills/easyeda-api/SKILL.md)。`node_modules/` 不随仓库提交；本地已安装 `ws`，从仓库新克隆时需在 `skills/easyeda-api/` 下执行一次 `npm install`。
 
 ---
 
@@ -281,10 +272,11 @@ PCB_Copilot/
 │  ├─ demo_board.py          内置合成演示板
 │  ├─ jlc.py                 嘉立创 CLI 与会话封装
 │  ├─ mcp.py                 嘉立创官方 MCP 客户端（纯标准库，托管 lceda-pro --mcp http）
+│  ├─ easyeda_skill.py       内置 EasyEDA API Skill：文档索引 / 检索与 Bridge 托管（v0.3.3）
 │  ├─ inventory.py           库存工作区后端：清单导入/核对、库存台账、采购入库、导出、立创核验（v0.3）
 │  └─ jlc_snapshot.js        在嘉立创会话中提取 PCB 快照的脚本
 ├─ skills/
-│  └─ easyeda-api/          嘉立创官方 EasyEDA API Skill（API 参考 + WebSocket Bridge，v1.0.3）
+│  └─ easyeda-api/          嘉立创官方 EasyEDA API Skill（已接入连接中心卡片、easyeda_skill 工具与 Bridge 托管）
 ├─ static/                   前端（原生 HTML/CSS/JS，无构建步骤）
 │  ├─ index.html
 │  ├─ app.css
@@ -316,7 +308,7 @@ PCB_Copilot/
 ## 7. 数据与隐私
 
 - 所有数据都在项目目录下的 `data\` 中（运行时自动创建，已加入 `.gitignore`），不上传到任何自建服务器。
-- 对外网络请求只有：**你配置的 AI 接口**（发送对话内容与当前板图摘要作为上下文）、嘉立创 EDA 自身的本地进程调用，以及**使用「立创核验」时**访问立创商城的官方 OAuth / MCP 接口。MCP 通道只监听 `127.0.0.1` 的随机空闲端口，使用每次启动随机生成的令牌，不接受外部连接；立创 OAuth 回调只监听本机 `127.0.0.1:39477`。
+- 对外网络请求只有：**你配置的 AI 接口**（发送对话内容与当前板图摘要作为上下文）、嘉立创 EDA 自身的本地进程调用，以及**使用「立创核验」时**访问立创商城的官方 OAuth / MCP 接口。MCP 通道只监听 `127.0.0.1` 的随机空闲端口，使用每次启动随机生成的令牌，不接受外部连接；立创 OAuth 回调只监听本机 `127.0.0.1:39477`。内置 EasyEDA Bridge 仅在你点击「启动 Bridge」后监听 `127.0.0.1:49620–49629`，停止后立即释放端口。
 - 受控写入执行前会把工程备份到 `data/backups/`；`data/changes.json` 记录每次变更的提议原因、前后值与执行结果（不包含 API Key）。
 - `data/settings.json` 中 API Key 为明文，`data/inventory/立创授权.json` 含立创 OAuth 令牌，请不要把这些文件发给别人；界面中只显示掩码。
 - 重置方法：先运行「停止 PCB Copilot」，再删除 `data\settings.json`（重置 AI 设置）、`data\board_cache.json`（重置板图缓存）或 `data\changes.json` 与 `data\backups\`（清空变更历史与备份），重新启动即可回到默认演示状态。库存数据可单独重置：删除 `data\inventory\` 下的 `库存台账.json`、`核对进度\`、`boms\`、`settings.json`（以及 `立创授权.json` 重新授权），重启后回到空清单/空台账；重置前建议先在工作台里导出库存表备份，或在界面里用「清空台账 / 清空清单」。
@@ -397,6 +389,9 @@ v0.2 为全量快照，常规双面板通常在数秒内完成。超大板（上
 | POST | `/api/changes/<id>/undo` | 撤销已执行变更（撤销前备份，反向写入并校验） |
 | POST | `/api/mcp/start` | 启动托管的嘉立创 MCP 通道（已运行时直接返回状态） |
 | POST | `/api/mcp/stop` | 停止托管的嘉立创 MCP 通道 |
+| GET | `/api/skills/easyeda/status` | 内置 EasyEDA API Skill 状态（版本、文档规模、Node.js / 依赖、Bridge 端口与 EDA 扩展连接） |
+| POST | `/api/skills/easyeda/start` | 启动托管的 EasyEDA Bridge（监听 127.0.0.1:49620–49629） |
+| POST | `/api/skills/easyeda/stop` | 停止托管的 EasyEDA Bridge |
 | POST | `/api/ai/chat` | AI 对话（SSE 流式：思考、文本、工具调用、完成事件） |
 | POST | `/api/ai/test` | 测试 AI 连接 |
 | POST | `/api/ai/models` | 拉取模型列表 |
@@ -431,7 +426,7 @@ v0.2 为全量快照，常规双面板通常在数秒内完成。超大板（上
 - 后端：Python 3 标准库（`http.server` + `urllib`），无第三方依赖（仅库存工作区读写 `.xlsx` 时用到 `openpyxl`）；线程安全的状态管理。
 - 前端：原生 HTML / CSS / JavaScript，零构建、零框架；所有图形用 Canvas 2D 绘制。
 - 修改前端后无需重启后端（刷新窗口即可）；修改 Python 代码后需要重启服务。
-- 配置项集中在 `core/config.py`；AI 工具定义在 `core/ai.py` 的 `TOOLS` 中；嘉立创在编辑器里执行的快照脚本是 `core/jlc_snapshot.js`；MCP 客户端在 `core/mcp.py`；受控写入的提议/校验/备份/确认/撤销逻辑在 `core/server.py`；库存工作区业务（清单导入核对、台账、采购、导出、立创核验与线程安全 `InventoryService`）在 `core/inventory.py`，HTTP 路由在 `core/server.py`，前端渲染与弹窗在 `static/app.js`（`inv*` 函数）与 `static/app.css`（`.inv-*` 样式）。
+- 配置项集中在 `core/config.py`；AI 工具定义在 `core/ai.py` 的 `TOOLS` 中；嘉立创在编辑器里执行的快照脚本是 `core/jlc_snapshot.js`；MCP 客户端在 `core/mcp.py`；受控写入的提议/校验/备份/确认/撤销逻辑在 `core/server.py`；库存工作区业务（清单导入核对、台账、采购、导出、立创核验与线程安全 `InventoryService`）在 `core/inventory.py`，HTTP 路由在 `core/server.py`，前端渲染与弹窗在 `static/app.js`（`inv*` 函数）与 `static/app.css`（`.inv-*` 样式）。内置 EasyEDA API Skill 的加载 / 文档检索 / Bridge 托管在 `core/easyeda_skill.py`，连接中心技能卡片在 `static/app.js`（`renderConnect` / `toggleSkill`），样式为 `static/app.css` 的 `.skill-*`。
 
 **v0.1.0 已实现**：5 个工作区、内置演示板、AI 流式对话 + 工具调用 + 离线演示、多服务商设置、嘉立创打开/挂接/同步/实时 DRC/定位/原图截图、BOM 与报告导出、启动/停止脚本与桌面快捷方式。
 
@@ -443,7 +438,7 @@ v0.2 为全量快照，常规双面板通常在数秒内完成。超大板（上
 
 **v0.3.2 库存台账精简**：库存台账「名称（器件类型）」列改为显示器件类型（如 10uH → 功率电感、100nF → 贴片电容(MLCC)、SS34 → 肖特基二极管），并优先采用立创核验结果，未核验的按原名称 / 数值 / 型号 / 封装本地推断；内部库存匹配键仍保留原名称，不会破坏已有库存。台账表精简为「序号 / 名称（器件类型）/ 规格型号 / 封装 / 厂家 / 库存状态 / 最近更新 / 操作」，删除数值列与起订 / 递增列；台账顶部只保留「最近更新」，台账页隐藏库存合计、物料种数、欠料、零库存等统计卡片；导出的库存表同步为新列结构。
 
-**EasyEDA API Skill**：仓库新增 `skills/easyeda-api/`（嘉立创官方 EasyEDA Pro API Skill v1.0.3，MIT），包含完整 API 参考文档、扩展开发指南与 Node.js WebSocket Bridge（`scripts/bridge-server.mjs`，端口 49620–49629），供支持 Agent Skills 的 AI 工具直接加载使用，详见第 5 节。
+**v0.3.3 内置 EasyEDA API Skill**：新增 `core/easyeda_skill.py` 把 `skills/easyeda-api/` 接入工作台：连接中心「CONNECTOR 04 · SKILL」卡片展示 Skill 版本、287 篇文档规模、Node.js / `ws` 依赖、Bridge 端口 / PID 与 EDA 扩展连接状态，并支持一键启动 / 停止 Bridge；AI 副驾工具 `easyeda_skill` 提供 `search` / `read` / `status` 只读检索，修改板图仍走受控提案；新增 `/api/skills/easyeda/status|start|stop` 接口。Bridge 启动后在 `127.0.0.1:49620–49629` 监听，需在嘉立创 EDA 专业版启用 `run-api-gateway.eext` 扩展后才会显示「EDA 已连接」。
 
 **后续可以接着做**：
 
