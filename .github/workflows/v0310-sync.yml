@@ -1,0 +1,36 @@
+name: v0.3.10 sync patch
+
+on:
+  push:
+    paths:
+      - ".github/v0310/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply v0.3.10 files
+        run: |
+          set -e
+          python3 - <<'PY'
+          import base64, lzma, pathlib
+          chunks = sorted(pathlib.Path(".github/v0310").glob("part*.txt"), key=lambda p: int(p.stem.replace("part", "")))
+          b64 = "".join(p.read_text(encoding="ascii").strip() for p in chunks)
+          data = lzma.decompress(base64.b64decode(b64))
+          pathlib.Path("/tmp/v0310.patch").write_bytes(data)
+          print("patch bytes:", len(data))
+          PY
+          git apply --whitespace=nowarn -p2 /tmp/v0310.patch
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -r -f .github/v0310 .github/workflows/v0310-sync.yml
+          git add -A
+          git commit -m "feat: v0.3.10 — sync Fill copper, P1 GND + +3.3V copper visible"
+          git push
