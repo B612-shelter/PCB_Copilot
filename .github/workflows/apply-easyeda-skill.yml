@@ -1,36 +1,33 @@
-name: apply-easyeda-skill
+name: Apply EasyEDA API skill
 
 on:
   push:
     paths:
       - .github/workflows/apply-easyeda-skill.yml
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  apply:
-    if: ${{ !contains(github.event.head_commit.message, 'chore: remove') }}
+  sync:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Download and extract overlay
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply skill overlay
         run: |
           set -euo pipefail
-          curl -fsSL --retry 3 -o /tmp/overlay.zip "https://aka.doubaocdn.com/s/H8D1OTx6QU"
-          ls -l /tmp/overlay.zip
+          curl -fsSL --retry 3 "https://aka.doubaocdn.com/s/H8D1OTx6QU" -o /tmp/overlay.zip
           mkdir -p /tmp/overlay
           unzip -q /tmp/overlay.zip -d /tmp/overlay
-          echo "overlay files: $(find /tmp/overlay -type f | wc -l)"
-      - name: Apply overlay and push
-        run: |
-          set -euo pipefail
           cp -a /tmp/overlay/. .
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           echo "changed files: $(git diff --cached --name-only | wc -l)"
-          git status --short | head -20
           if git diff --cached --quiet; then echo "No changes"; exit 0; fi
           git commit -m "feat: add EasyEDA API skill (easyeda-api v1.0.3)"
           git push origin HEAD:main
