@@ -68,8 +68,8 @@
 
   // ---------- 铺铜配色 / 图例 ----------
   const POUR_PALETTES = {
-    1: ['#ff6b4a', '#ffa53d', '#ff5e8a', '#ff8b5c', '#f97316', '#fb7185'],
-    2: ['#4b8bff', '#3ec7e8', '#7b7cff', '#4d9fff', '#38bdf8', '#818cf8'],
+    1: ['#ff6b4a', '#ffa53d', '#ff5e8a', '#ff8b5c', '#f97316', '#fb7185', '#facc15', '#fb923c', '#ef4444', '#f59e0b'],
+    2: ['#4b8bff', '#3ec7e8', '#7b7cff', '#4d9fff', '#38bdf8', '#818cf8', '#22d3ee', '#60a5fa', '#a78bfa', '#0ea5e9'],
     other: ['#22d3ee', '#34d399', '#a78bfa', '#f59e0b', '#f472b6'],
   };
   const hexToRgba = (hex, alpha) => {
@@ -106,6 +106,7 @@
           net: p.net || '', pourName: p.name || '', pourId: p.id || '',
           fillId: f.id || '', area: Number(f.area_mm2 || 0),
           fillCount: fills.length,
+          source: p.source || (p.fill_method === 'fill' ? 'fill' : 'pour'),
         });
       }
     }
@@ -1257,18 +1258,23 @@
         ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke();
       };
       if (kind === 'connector') {
-        // 连接器 / 接线端子：按真实封装尺寸绘制外壳、内框与进线侧条纹，避免看起来像一排孤立排针
-        base('#13223b', 'rgba(120,160,220,0.7)', 1.3);
+        // 连接器 / 接线端子：外壳只画琥珀色轮廓 + 极淡底色，保持下层铜皮 / 避让间隙可见
+        // （例如 P1 端子下方同时压着 GND 铺铜和 +3.3V 铜皮，不能再用不透明底色遮住铜区）
+        ctx.save();
+        ctx.beginPath(); ctx.roundRect(x, y, w, h, rr);
+        ctx.fillStyle = 'rgba(8,20,34,0.12)'; ctx.fill();
+        ctx.strokeStyle = 'rgba(255,204,102,0.92)'; ctx.lineWidth = 1.5; ctx.stroke();
+        ctx.restore();
         const inset = clamp(Math.min(w, h) * 0.11, 2.5, 10);
-        ctx.strokeStyle = 'rgba(140,178,235,0.32)'; ctx.lineWidth = 1;
+        ctx.strokeStyle = 'rgba(255,205,115,0.38)'; ctx.lineWidth = 1;
         ctx.beginPath(); ctx.roundRect(x + inset, y + inset, Math.max(w - inset * 2, 1), Math.max(h - inset * 2, 1), Math.max(rr - 2, 1)); ctx.stroke();
         if (Math.min(w, h) >= 16) {
           const vertical = h >= w;
           const bar = Math.max(3.5, (vertical ? w : h) * 0.1);
-          ctx.fillStyle = 'rgba(255,176,88,0.15)';
+          ctx.fillStyle = 'rgba(255,186,92,0.2)';
           if (vertical) ctx.fillRect(x + inset * 0.62, y + inset, bar, Math.max(h - inset * 2, 1));
           else ctx.fillRect(x + inset, y + inset * 0.62, Math.max(w - inset * 2, 1), bar);
-          ctx.strokeStyle = 'rgba(255,180,95,0.34)'; ctx.lineWidth = 1;
+          ctx.strokeStyle = 'rgba(255,195,105,0.55)'; ctx.lineWidth = 1;
           ctx.beginPath();
           for (let k = 1; k < 4; k++) {
             if (vertical) {
@@ -1642,7 +1648,7 @@
         </div>
         <div class="metric-card c-teal">
           <div class="metric-ico">${icon('route')}</div>
-          <div class="metric-main"><div class="metric-value">${stats.nets ?? 0}<small>个</small></div><div class="metric-label">网络</div><div class="metric-sub">${stats.vias ?? 0} 个过孔 · ${stats.pours ?? 0} 处铺铜</div></div>
+          <div class="metric-main"><div class="metric-value">${stats.nets ?? 0}<small>个</small></div><div class="metric-label">网络</div><div class="metric-sub">${stats.vias ?? 0} 个过孔 · ${stats.pours ?? 0} 块铜区</div></div>
         </div>
         <div class="metric-card c-blue">
           <div class="metric-ico">${icon('layers')}</div>
@@ -2080,7 +2086,7 @@
     const itemHtml = blocks.map((b) => {
       const off = L[String(b.layer)] === false;
       const areaTxt = b.area > 0 ? `${fmtNum(b.area, b.area >= 100 ? 0 : 1)} mm²` : '';
-      const tip = `${b.pourName || b.pourId || '铺铜'}${b.fillId ? ` · ${b.fillId}` : ''}${off ? ' · 该层已隐藏' : ''}`;
+      const tip = `${b.source === 'fill' ? '实心填充铜皮' : (b.pourName || b.pourId || '铺铜')}${b.fillId ? ` · ${b.fillId}` : ''}${b.net ? ` · ${b.net}` : ''}${off ? ' · 该层已隐藏' : ''}`;
       return `<div class="pour-legend-item ${off ? 'off' : ''}" title="${esc(tip)}">
         <span class="pour-dot" style="background:${b.color}"></span>
         <b>${esc(pourLayerLabel(b.layer))}铜区 ${b.idx + 1}</b>
@@ -2097,11 +2103,11 @@
     ].filter(Boolean).join(' · ');
     box.className = 'pour-legend';
     box.innerHTML = `<div class="pour-legend-head">
-        <span>铺铜分布 · ${blocks.length ? `${blocks.length} 块` : '未填充'}</span>
+        <span>铺铜 / 铜皮分布 · ${blocks.length ? `${blocks.length} 块` : '未填充'}</span>
         <span class="pour-legend-tip">${layerSplit || '实心=铺铜 · 留空=避让'}</span>
       </div>
       ${itemHtml || `<div class="pour-legend-empty">已读取到 ${poursAll.length} 个铺铜边框，但未读取到实际铺铜填充。</div>`}
-      ${blocks.length ? '<div class="pour-legend-foot">暖色为顶层铜区、蓝色为底层铜区；实心为实际铺铜，留空处为未铺铜 / 避让区；隐藏顶层可单独查看底层。</div>' : ''}
+      ${blocks.length ? '<div class="pour-legend-foot">暖色为顶层铜区、蓝色为底层铜区；实心为实际铺铜 / 填充铜皮，留空处为未铺铜 / 避让区；隐藏顶层可单独查看底层。</div>' : ''}
       ${emptyZones && blocks.length ? `<div class="pour-legend-foot">另有 ${emptyZones} 个铺铜边框尚未填充。</div>` : ''}`;
   }
 

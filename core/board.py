@@ -372,12 +372,15 @@ def _raw_points_bbox(rings: list[list[tuple[float, float]]]) -> tuple[float, flo
     return min(xs), min(ys), max(xs), max(ys)
 
 
-def _normalize_pour_geometry(raw: dict[str, Any], raw_pours: list[dict[str, Any]], min_x: float, max_y: float) -> list[dict[str, Any]]:
-    """合并 Pour 边框（分铜区）与 Poured 实际填充（多块铜 + 避让孔洞），返回分析视图可用铺铜列表。
+def _normalize_pour_geometry(raw: dict[str, Any], raw_pours: list[dict[str, Any]], min_x: float, max_y: float,
+                             raw_fills: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """合并 Pour 边框（分铜区）、Poured 实际填充与 Fill 实心铜皮，返回分析视图可用铜区列表。
 
     注意：实测嘉立创 EDA 专业版 V4.1.126 的 PrimitivePoured.pourFills.path 坐标
     比 Pour 边框小 10 倍（与板框/焊盘不在同一量纲）。这里用铺铜边框包围盒与
     填充包围盒的比例自动识别并按 ×10 还原，避免把整板铺铜画成一个小方块。
+    Fill（实心填充铜皮）的 complexPolygon 与 Pour 边框同量纲，不是覆铜边框，
+    但同样是实际铜皮（例如 P1 接线端子下方的 +3.3V 铜皮），必须单独归一化输出。
     """
     # 1) 先解析所有 Pour 边框（原始坐标系，单位与板框一致）
     zone_raw_by_pour: dict[str, list[list[tuple[float, float]]]] = {}
@@ -510,6 +513,7 @@ def _normalize_pour_geometry(raw: dict[str, Any], raw_pours: list[dict[str, Any]
             fills = fills_by_pour.get("", [])
         pours_out.append({
             "id": pid,
+            "source": "pour",
             "net": str(p.get("net") or ""),
             "layer": int(_f(p.get("layer"), 1)),
             "name": str(p.get("name") or ""),
@@ -523,6 +527,76 @@ def _normalize_pour_geometry(raw: dict[str, Any], raw_pours: list[dict[str, Any]
             "fill_count": len(fills),
             "area_mm2": _r(sum(f["area_mm2"] for f in fills), 2),
             "poured": bool(fills),
+        })
+
+    # 4) Fill 实心填充铜皮：与 Pour 一样作为独立铜区输出；无单独边框，直接按填充轮廓绘制
+    for f in (raw_fills or []):
+        if not isinstance(f, dict):
+            continue
+        fid = str(f.get("id") or "")
+        cp = f.get("complex_polygon")
+        if cp is None:
+            cp = f.get("complexPolygon")
+        if cp is None:
+            cp = f.get("polygon")
+        rings = _normalize_complex_polygon(cp, min_x, max_y)
+        if not rings:
+            continue
+        net_signed = 0.0
+        biggest_ring = None
+        biggest_area = -1.0
+        fill_bounds = None
+        for ring in rings:
+            m = _ring_metrics(ring)
+            net_signed += m["area_mil2"]
+            a = abs(m["area_mil2"])
+            if a > biggest_area:
+                biggest_area = a
+                biggest_ring = ring
+            fb = m["bounds"]
+            if fill_bounds is None:
+                fill_bounds = dict(fb)
+            else:
+                fill_bounds["minX"] = min(fill_bounds["minX"], fb["minX"])
+                fill_bounds["minY"] = min(fill_bounds["minY"], fb["minY"])
+                fill_bounds["maxX"] = max(fill_bounds["maxX"], fb["maxX"])
+                fill_bounds["maxY"] = max(fill_bounds["maxY"], fb["maxY"])
+        if fill_bounds is not None:
+            fill_bounds["w"] = fill_bounds["maxX"] - fill_bounds["minX"]
+            fill_bounds["h"] = fill_bounds["maxY"] - fill_bounds["minY"]
+        label = None
+        if biggest_ring is not None:
+            lm = _ring_metrics(biggest_ring)
+            label = {"x": _r(lm["centroid"][0], 2), "y": _r(lm["centroid"][1], 2)}
+        area = _r(abs(net_signed) * MIL_TO_MM * MIL_TO_MM, 2)
+        line_width = _r(_f(f.get("line_width"), 0.0), 3)
+        layer = int(_f(f.get("layer"), 1))
+        net = str(f.get("net") or "")
+        pours_out.append({
+            "id": fid,
+            "source": "fill",
+            "net": net,
+            "layer": layer,
+            "name": "铜皮填充",
+            "priority": 0,
+            "fill_method": "fill",
+            "line_width": line_width,
+            "preserve_silos": False,
+            "zone_rings": [],
+            "zone_bounds": None,
+            "fills": [{
+                "id": fid,
+                "fill": True,
+                "line_width": line_width,
+                "rings": rings,
+                "bounds": {k: _r(v, 2) for k, v in fill_bounds.items()} if fill_bounds else None,
+                "label_at": label,
+                "area_mm2": area,
+                "source": "fill",
+            }],
+            "fill_count": 1,
+            "area_mm2": area,
+            "poured": True,
         })
     return pours_out
 
@@ -762,6 +836,7 @@ def normalize_jlc_raw(
     raw_tracks = raw.get("tracks") or []
     raw_vias = raw.get("vias") or []
     raw_pours = raw.get("pours") or []
+    raw_fills = raw.get("fills") or []
     raw_nets = raw.get("nets") or []
     raw_layers = raw.get("layers") or []
     drc_raw = raw.get("drc") or {}
@@ -941,7 +1016,7 @@ def normalize_jlc_raw(
             "diameter": _r(max(4.0, _f(v.get("diameter"), 24.0))),
             "hole": _r(max(2.0, _f(v.get("hole"), 12.0))),
         })
-    pours = _normalize_pour_geometry(raw, raw_pours, min_x, max_y)
+    pours = _normalize_pour_geometry(raw, raw_pours, min_x, max_y, raw_fills=raw_fills)
     pours_count = sum(int(p.get("fill_count") or 0) for p in pours)
     if not pours_count:
         pours_count = int(raw.get("poured_count") or len(pours))

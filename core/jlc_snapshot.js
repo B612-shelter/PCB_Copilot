@@ -37,6 +37,8 @@ const vias = await safe(() => eda.pcb_PrimitiveVia.getAll(), []);
 const polys = await safe(() => eda.pcb_PrimitivePolyline.getAll(), []);
 const pours = await safe(() => eda.pcb_PrimitivePour.getAll(), []);
 const poured = await safe(() => eda.pcb_PrimitivePoured.getAll(), []);
+// 实心填充铜皮（如接线端子 P1 的 +3.3V 铜皮）：不属于覆铜边框 Pour，必须单独采集
+const fills = await safe(() => eda.pcb_PrimitiveFill.getAll(), []);
 const arcs = await safe(() => eda.pcb_PrimitiveArc.getAll(), []);
 const nets = await safe(() => eda.pcb_Net.getAllNets(), []);
 const drc = await safe(() => eda.pcb_Drc.getDrcResult(), null);
@@ -147,6 +149,16 @@ const outPoured = (poured || []).map((p) => ({
   })),
 }));
 
+// 实心填充铜皮原始数据：complexPolygon 与覆铜边框同量纲，由后端统一转换坐标 / 计算面积
+const outFills = (fills || []).map((f) => ({
+  id: f.primitiveId,
+  layer: f.layer,
+  net: f.net ?? '',
+  fill_mode: f.fillMode ?? null,
+  line_width: f.lineWidth ?? 0,
+  complex_polygon: f.complexPolygon ?? null,
+}));
+
 const simplifyLayer = (l) => ({
   id: l.id ?? l.layerId,
   name: l.name || '',
@@ -178,7 +190,9 @@ return {
   polylines: outPolys,
   pours: outPours,
   poured: outPoured,
+  fills: outFills,
   poured_count: (poured || []).length,
+  fills_count: (fills || []).length,
   arc_count: (arcs || []).length,
   nets: outNets,
   drc: drc || null,

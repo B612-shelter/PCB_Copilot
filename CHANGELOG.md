@@ -4,6 +4,14 @@
 > 仓库：https://github.com/B612-shelter/PCB_Copilot
 > 本文件按版本持续记录迭代内容，配合 GitHub 提交历史作为连续开发记录。
 
+## 2026-12-25 · v0.3.10 — 补全 Sync 实心填充铜皮（Fill），P1 端子下方 GND / +3.3V 两块铜皮完整还原
+
+- **问题**：v0.3.8/v0.3.9 只采集了 `pcb_PrimitivePour`（覆铜边框）+ `pcb_PrimitivePoured`（铺铜填充），漏掉了嘉立创把部分铜皮保存为 `pcb_PrimitiveFill`（实心填充）的图元；`MP4560-DCDC模块_copy` 上 P1 接线端子 1 脚（+3.3V）下方的 `e2694` +3.3V 铜皮、VIN / `$1N813` 等 6 块实心铜皮均未同步，导致 P1 下方少了一块铜皮；同时 v0.3.9 新画的连接器不透明深色外壳进一步遮住了已有铜区。
+- **快照采集**（`core/jlc_snapshot.js`）：新增 `eda.pcb_PrimitiveFill.getAll()`（`safe` 包裹，旧版无此 API 时回退空数组），快照输出 `fills[]`（`id / layer / net / fill_mode / line_width / complex_polygon`）、`fills_count`。
+- **后端归一化**（`core/board.py`）：`normalize_jlc_raw()` 读取 `raw.fills`，`_normalize_pour_geometry(..., raw_fills=...)` 把每个 Fill 的 `complexPolygon` 用与 Pour 相同的 `_extract_complex_rings` / `_parse_pour_ring` 解析并转成屏幕 mil 坐标，输出 `source: "fill"` 铜区（`fills[0].rings / bounds / area_mm2 / label_at`，`name: "铜皮填充"`），与 Pour 铜区一起计入 `pours_count` 与 `stats.pours`；Pour 铜区补 `source: "pour"` 字段。
+- **前端绘制**（`static/app.js` / 少量样式）；Fill 铜区沿用 `_drawPours()` / `pourBlocksOf()` / `renderPourLegend()`，`pourColor()` 顶层 / 底层调色板扩为 10 色，避免 7 块顶层铜区颜色重复；图例标题改为「铺铜 / 铜皮分布」，tooltip 标明「实心填充铜皮 · 填充 id · 网络」，图例说明补「实心为实际铺铜 / 填充铜皮」；连接器 `_drawBody()` 改为极淡透明底色（`rgba(8,20,34,0.12)`）+ 琥珀色外壳 / 内框 / 进线侧条纹，避免不透明底盖住 P1 下方铜皮。
+- **实测（`MP4560-DCDC模块_copy`，2 层板）**：嘉立创探针 `pcb_PrimitiveFill.getAll()` 返回 6 个 Fill；同步后铜区由 3 块变为 **9 块（顶层 7 块 + 底层 2 块）**——顶层 GND 铺铜 2 块（e120 961.41 mm²、e123 42.1 mm²）、VIN 填充 3 块（e32 4.27 mm²、e33 4.27 mm²、e2408 25.91 mm²）、`$1N813` 填充 1 块（e2691 31.87 mm²）、`+3.3V` 填充 1 块（e2694 101.26 mm²）；底层 GND 铺铜 1 块（e129 1180.24 mm²）与 VIN 填充 1 块（e2345 104.95 mm²）。点包含校验：P1 1 脚（+3.3V，1749 / 490.50 mil）只落在 e2694 `+3.3V` 铜皮内，2 脚（GND，1749 / 690.50 mil）只落在 e95 `GND` 铺铜内，两铜之间的避让间隙与嘉立创原图截图一致；分析视图 1600×1000 下 P1 上半部显示黄色 +3.3V 铜区、下半部显示红色 GND 铜区，隐藏顶层后仅显示底层 GND + VIN 两块铜区，1366×768 图例高 176px 正常；页面无控制台报错。`APP_VERSION` 升至 `0.3.10`，`README.md` 同步更新。
+
 ## 2026-12-25 · v0.3.9 — 同步板图默认进入分析视图；AI 副驾改为正常聊天布局；连接器 / P1 按真实封装外形渲染
 
 - **同步默认分析视图**：`static/app.js` 的 `syncBoard()` 成功后与 `boot()` 初始加载后把 `S.ui.viewMode` 设为 `'analysis'`（不再自动跳到「嘉立创原图」）；`captureNow()` 与手动点击「嘉立创原图」仍保持 capture 行为。点击「同步板图」后按钮立即处于「分析视图」，同步完成仍停留分析视图。
