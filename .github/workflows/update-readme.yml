@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Update README with competition topic
+      - name: Update README
         run: |
           set -euo pipefail
           curl -fsSL "https://aka.doubaocdn.com/s/fDYV9paTh7" -o README.md
