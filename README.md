@@ -1,5 +1,7 @@
 # PCB Copilot · AI PCB 本地工作台
 
+**参赛话题：#嘉立创EDA AI生态热身赛**
+
 <img src="assets/icon.png" alt="PCB Copilot" width="88" />
 
 > 一块板，一位 AI 副驾。把嘉立创 EDA 专业版里的 PCB 工程同步到本机工作台，看板图、跑检查、问 AI，全程在你这台电脑上完成。
