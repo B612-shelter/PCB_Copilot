@@ -1667,6 +1667,7 @@
   }
 
   function renderBalance() {
+    if (!$('#balanceCard') && $('#aiSideTools')) renderAiTools();
     const box = $('#balanceCard');
     if (box) box.innerHTML = balanceCardHtml();
     const btn = document.querySelector('[data-action="refresh-balance"]');
@@ -1762,11 +1763,29 @@
     </div>`;
   }
 
+  function renderAiTools() {
+    const box = $('#aiSideTools');
+    if (!box) return;
+    const ai = S.settings?.ai || {};
+    const loading = !!S.ui.balance?.loading;
+    box.innerHTML = `
+      <div class="side-block ai-tool-block">
+        <div class="side-head">
+          <span class="side-title">API 余额</span>
+          ${ai.configured
+            ? `<button class="side-action" type="button" data-action="refresh-balance" ${loading ? 'disabled' : ''}>${loading ? '<span class="mini-spin"></span>查询中' : `${icon('refresh')}刷新`}</button>`
+            : `<button class="side-action" type="button" data-action="open-settings-ai">${icon('settings')}去配置</button>`}
+        </div>
+        <div id="balanceCard">${balanceCardHtml()}</div>
+      </div>
+      ${skillDocBlockHtml()}`;
+  }
+
   function renderBoardSide() {
     const el = $('#boardSide');
     if (!el) return;
     const snap = getSnap();
-    if (!snap) { el.innerHTML = ''; return; }
+    if (!snap) { el.innerHTML = ''; renderAiTools(); return; }
     const stats = snap.stats || {};
     const src = sourceInfo();
     const isDemo = snap.source === 'demo';
@@ -1796,16 +1815,6 @@
         </div>
       </div>
       <div class="side-block">
-        <div class="side-head">
-          <span class="side-title">API 余额</span>
-          ${S.settings?.ai?.configured
-            ? `<button class="side-action" type="button" data-action="refresh-balance" ${S.ui.balance?.loading ? 'disabled' : ''}>${S.ui.balance?.loading ? '<span class="mini-spin"></span>查询中' : `${icon('refresh')}刷新`}</button>`
-            : `<button class="side-action" type="button" data-action="open-settings-ai">${icon('settings')}去配置</button>`}
-        </div>
-        <div id="balanceCard">${balanceCardHtml()}</div>
-      </div>
-      ${skillDocBlockHtml()}
-      <div class="side-block">
         <div class="side-head"><span class="side-title">图层与标记</span><button class="side-action" type="button" data-action="layers-all-on">${icon('eye')}全部显示</button></div>
         <div class="layer-list">${layersHtml}</div>
       </div>
@@ -1816,6 +1825,7 @@
       </div>
       <div class="side-tip">${icon('info')}<span>${isDemo ? '这是合成演示板，点选器件、高亮网络都在本地完成，不会操作任何嘉立创工程。' : '点击网络可高亮；点选器件或 DRC 标记时，会同步在嘉立创 EDA 中定位视图。'}</span></div>`;
     renderNetList();
+    renderAiTools();
   }
 
   function renderInspector() {
@@ -2275,7 +2285,7 @@
         <div>
           <div class="eyebrow">Connections</div>
           <h1 class="page-title">连接中心</h1>
-          <p class="page-sub">嘉立创EDA 的 CLI 与 MCP 是同一套本地连接，统一在这里管理；旁边是兼容 OpenAI 的 AI 接口。画板约束技能（是否启用）位于板图工作区侧栏，只约束 AI 画板与审查，不参与嘉立创连接。</p>
+          <p class="page-sub">嘉立创EDA 的 CLI 与 MCP 是同一套本地连接，统一在这里管理；旁边是兼容 OpenAI 的 AI 接口。画板约束技能（是否启用）位于板图工作区 AI 副驾面板，只约束 AI 画板与审查，不参与嘉立创连接。</p>
         </div>
         <div class="page-actions">
           <button class="btn ghost" type="button" data-action="refresh-jlc">${icon('refresh')}刷新状态</button>
@@ -2290,7 +2300,7 @@
           <div class="cc-head-main">
             <div class="cc-kicker">CONNECTOR 01 · JLCEDA</div>
             <div class="cc-title">嘉立创 EDA 专业版 ${jlcBadge}</div>
-            <div class="cc-desc">同一条嘉立创连接：CLI 负责读取工程快照、挂接会话、定位与截图；MCP 是同一个 <span class="mono">lceda-pro</span> 程序的 <span class="mono">--mcp http</span> 模式，供 AI 查询 API 文档、调用只读命令与受控写入，不再拆成两条通道。EasyEDA 画板约束技能在板图工作区侧栏开关，只约束 AI 画板与审查，不参与嘉立创连接。</div>
+            <div class="cc-desc">同一条嘉立创连接：CLI 负责读取工程快照、挂接会话、定位与截图；MCP 是同一个 <span class="mono">lceda-pro</span> 程序的 <span class="mono">--mcp http</span> 模式，供 AI 查询 API 文档、调用只读命令与受控写入，不再拆成两条通道。EasyEDA 画板约束技能在板图工作区 AI 副驾面板开关，只约束 AI 画板与审查，不参与嘉立创连接。</div>
           </div>
         </div>
 
@@ -3209,6 +3219,7 @@
       showStageLoading(false);
       S.board.snapshot = res.board.snapshot;
       S.board.state = { ...S.board.state, ...res.board.state };
+      if (S.board.snapshot?.source !== 'demo' && S.board.snapshot?.capture_url) S.ui.viewMode = 'capture';
       if (res.jlc) S.jlc = { ...S.jlc, ...res.jlc };
       S.ui.netQuery = '';
       afterSnapshotChange({ fit: true });
@@ -5208,7 +5219,7 @@
       case 'skill-review': {
         const sk = S.jlc?.easyeda_skill || {};
         if (!sk.installed || sk.enabled === false) {
-          toast('请先在板图左侧栏开启「是否启用这个技能」', 'error', 3200);
+          toast('请先在 AI 副驾的「画板约束」里开启「是否启用这个技能」', 'error', 3200);
           break;
         }
         goBoardThenChat('请依据已启用的 EasyEDA 画板约束技能，对当前板图做一次审查：先说明你检索了哪些技能文档，再按技能约束逐条列出问题、板图证据、判断依据、风险等级和可执行修改建议；只依据板图数据与文档，不要编造 DRC 或制造规则。');
@@ -5615,6 +5626,7 @@
       if (aiBoxEl) aiBoxEl.innerHTML = '<div id="chatWelcome"></div><div id="chatList"></div>';
       S.viewer.state = S.board.state;
       S.viewer.setSnapshot(S.board.snapshot, { fit: false });
+      if (S.board.snapshot?.source !== 'demo' && S.board.snapshot?.capture_url) S.ui.viewMode = 'capture';
       renderWelcome();
       renderAllViews();
       updateTopbar();

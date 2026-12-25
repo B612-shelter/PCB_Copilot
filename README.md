@@ -10,7 +10,7 @@
 
 *总览界面：内置合成演示板 LumenDrive-M1，离线演示状态。*
 
-**版本**：v0.3.6（EasyEDA API Skill 改为纯「画板约束技能」：板图侧栏「是否启用这个技能」开关，只约束 AI 画板与审查，不再需要 Bridge；嘉立创连接统一由 CLI / MCP 负责） · **平台**：Windows 10/11 · **依赖**：Python 3.10+（标准库即可运行；导入/导出 `.xlsx` 需要 `openpyxl`，可执行 `pip install -r requirements.txt`，CSV 与已有 JSON 数据不依赖它）
+**版本**：v0.3.7（板图工作区布局整理：API 余额与画板约束移入 AI 副驾面板顶部，输入框上移到卡片下方、对话记录上方；有嘉立创原图时默认按嘉立创画面显示，左侧栏专注当前板图、图层与网络） · **平台**：Windows 10/11 · **依赖**：Python 3.10+（标准库即可运行；导入/导出 `.xlsx` 需要 `openpyxl`，可执行 `pip install -r requirements.txt`，CSV 与已有 JSON 数据不依赖它）
 
 ---
 
@@ -65,11 +65,11 @@ python app.py --port 8765
 | 工作区 | 能做什么 |
 | --- | --- |
 | **总览** | 板子关键指标（器件、网络、走线总长、DRC 问题）、当前板卡摘要、连接状态（嘉立创 / AI 模型）、规则预检摘要、AI 快捷指令 |
-| **板图** | 交互式矢量板图：平移缩放、点选器件、高亮网络、悬浮查看信息、图层显隐、DRC 标记定位；右侧检查器查看器件参数与所在网络；可切换「分析视图 / 嘉立创原图」 |
+| **板图** | 交互式矢量板图：平移缩放、点选器件、高亮网络、悬浮查看信息、图层显隐、DRC 标记定位；右侧检查器查看器件参数与所在网络；有嘉立创原图时默认显示「嘉立创原图」（与嘉立创编辑器画面一致），可切回「分析视图」做点选 / 高亮 / 标注 |
 | **审查** | 运行 6 项规则预检、调用嘉立创实时 DRC、按严重程度分组查看违规、点击违规在板图上定位、导出 Markdown 报告 |
 | **物料** | 由板图数据自动汇总的 BOM（按位号分组），支持搜索、点击位号跳回板图并选中器件、导出 CSV |
 | **库存** | 内嵌的「硬件物料核对清单 + 库存台账」：导入物料表、逐项打勾核对、登记本次用料、核对库存、库存台账与采购入库、立创核验、导出。左侧「库存」按钮带徽标：有待核对项显示剩余未核对数，否则有欠料时显示欠料项数 |
-| **连接** | **嘉立创 EDA 统一连接卡片**（CLI 与 MCP 是同一套连接的两种用法，不再拆成两条通道）：安装与版本状态、会话列表、本地工程、同步板图、嘉立创原图；同一卡片内查看 MCP 模式 / PID / 端口 / 工具清单、启动或停止 MCP 模式、受控写入开关；旁边是 AI 模型状态与快捷配置，下方是**最近变更队列**（确认执行 / 取消 / 撤销 / 在板图定位）。**画板约束技能**位于板图工作区左侧栏，提供「是否启用这个技能」开关与「用技能审查」，只约束 AI 画板与审查，不参与嘉立创连接 |
+| **连接** | **嘉立创 EDA 统一连接卡片**（CLI 与 MCP 是同一套连接的两种用法，不再拆成两条通道）：安装与版本状态、会话列表、本地工程、同步板图、嘉立创原图；同一卡片内查看 MCP 模式 / PID / 端口 / 工具清单、启动或停止 MCP 模式、受控写入开关；旁边是 AI 模型状态与快捷配置，下方是**最近变更队列**（确认执行 / 取消 / 撤销 / 在板图定位）。**画板约束技能**位于板图工作区 AI 副驾面板顶部（与「API 余额」一起），提供「是否启用这个技能」开关与「用技能审查」，只约束 AI 画板与审查，不参与嘉立创连接 |
 
 ### AI 副驾
 
@@ -178,7 +178,7 @@ python app.py --port 8765
 ### 定位与截图
 
 - 点选器件、BOM 位号或 DRC 违规时，工作台会尝试调用嘉立创编辑器定位到对应位置；
-- 板图页可切换 **「嘉立创原图」**：显示上一次同步时截取的嘉立创编辑器画面，点「重新截取」可获取当前视图。
+- 板图页有 **「嘉立创原图」** 时默认按嘉立创画面显示，点「重新截取」可获取当前视图；也可切到「分析视图」做本地矢量重绘、点选 / 高亮 / 标注。
 
 ### 已知限制
 
@@ -242,7 +242,7 @@ python app.py --port 8765
 
 工作台已把嘉立创官方 **EasyEDA API Skill**（`skills/easyeda-api/`，v1.0.3，MIT，作者 JLCEDA）接入本地工具，作为 **AI 画板与审查约束技能**。它**不负责连接嘉立创EDA**：嘉立创连接统一由 CLI / MCP 完成；技能不再依赖 Node.js、不启动 Bridge、不需要 `run-api-gateway.eext` 扩展。
 
-- **板图工作区左侧栏「画板约束技能」卡片**：展示 Skill 版本、文档规模（120 个 API 类 / 62 个枚举 / 70 个接口 / 19 个类型别名 / 13 篇开发指南，共 287 篇 Markdown）、四条约束（命名 / 文档依据 / 画板 / 审查），以及 **「是否启用这个技能」开关** 与 **「用技能审查」** 按钮。
+- **板图工作区 AI 副驾面板顶部「画板约束技能」卡片**（v0.3.7 从左侧栏移入）：展示 Skill 版本、文档规模（120 个 API 类 / 62 个枚举 / 70 个接口 / 19 个类型别名 / 13 篇开发指南，共 287 篇 Markdown）、四条约束（命名 / 文档依据 / 画板 / 审查），以及 **「是否启用这个技能」开关** 与 **「用技能审查」** 按钮。
 - **启用后的作用**：`skills.easyeda_api.enabled=true` 时，AI 的系统提示词会注入画板与审查约束（必须先用 `easyeda_skill` 查文档再下结论、遵循命名与坐标单位规范、改板走待确认变更、审查必须给板图证据与文档依据），同时 `easyeda_skill` 只读工具会提供给 AI；关闭后不注入约束，也不向 AI 提供该工具。
 - **AI 副驾只读工具 `easyeda_skill`**：`action=search` 按关键词检索 API 参考与开发指南；`action=read` 精读指定文档（每次最多约 1.4 万字符）；`action=status` 查看技能启用状态与文档规模。文档按需检索，不会把 287 篇文档整包塞进提示词。
 - **安全边界**：`easyeda_skill` 只读；涉及改板仍走既有受控写入流程（`propose_component_change` → 用户确认 → 备份 → 执行 → 校验）。
@@ -423,7 +423,7 @@ v0.2 为全量快照，常规双面板通常在数秒内完成。超大板（上
 - 后端：Python 3 标准库（`http.server` + `urllib`），无第三方依赖（仅库存工作区读写 `.xlsx` 时用到 `openpyxl`）；线程安全的状态管理。
 - 前端：原生 HTML / CSS / JavaScript，零构建、零框架；所有图形用 Canvas 2D 绘制。
 - 修改前端后无需重启后端（刷新窗口即可）；修改 Python 代码后需要重启服务。
-- 配置项集中在 `core/config.py`；AI 工具定义在 `core/ai.py` 的 `TOOLS` 中（`tools_for_settings` 按技能开关过滤 `easyeda_skill`，`EASYEDA_SKILL_PROMPT` / `EASYEDA_SKILL_DISABLED_PROMPT` 注入画板与审查约束）；嘉立创在编辑器里执行的快照脚本是 `core/jlc_snapshot.js`；MCP 客户端在 `core/mcp.py`；受控写入的提议/校验/备份/确认/撤销逻辑在 `core/server.py`；库存工作区业务（清单导入核对、台账、采购、导出、立创核验与线程安全 `InventoryService`）在 `core/inventory.py`，HTTP 路由在 `core/server.py`，前端渲染与弹窗在 `static/app.js`（`inv*` 函数）与 `static/app.css`（`.inv-*` 样式）。内置 EasyEDA API Skill 的加载 / 文档检索 / 启用开关在 `core/easyeda_skill.py`（纯文档约束，不启动 Bridge），连接中心统一连接卡片与板图侧栏「画板约束技能」开关在 `static/app.js`（`renderConnect` / `renderBoardSide` / `skillDocBlockHtml` / `toggleSkill`），样式为 `static/app.css` 的 `.jlc-unified-*` / `.skill-doc-*` / `.skill-toggle` / `.skill-switch`。
+- 配置项集中在 `core/config.py`；AI 工具定义在 `core/ai.py` 的 `TOOLS` 中（`tools_for_settings` 按技能开关过滤 `easyeda_skill`，`EASYEDA_SKILL_PROMPT` / `EASYEDA_SKILL_DISABLED_PROMPT` 注入画板与审查约束）；嘉立创在编辑器里执行的快照脚本是 `core/jlc_snapshot.js`；MCP 客户端在 `core/mcp.py`；受控写入的提议/校验/备份/确认/撤销逻辑在 `core/server.py`；库存工作区业务（清单导入核对、台账、采购、导出、立创核验与线程安全 `InventoryService`）在 `core/inventory.py`，HTTP 路由在 `core/server.py`，前端渲染与弹窗在 `static/app.js`（`inv*` 函数）与 `static/app.css`（`.inv-*` 样式）。内置 EasyEDA API Skill 的加载 / 文档检索 / 启用开关在 `core/easyeda_skill.py`（纯文档约束，不启动 Bridge），连接中心统一连接卡片与板图 AI 副驾面板顶部的「画板约束技能」开关在 `static/app.js`（`renderConnect` / `renderAiTools` / `renderBoardSide` / `skillDocBlockHtml` / `toggleSkill`），样式为 `static/app.css` 的 `.jlc-unified-*` / `.ai-side-tools` / `.skill-doc-*` / `.skill-toggle` / `.skill-switch`。
 
 **v0.1.0 已实现**：5 个工作区、内置演示板、AI 流式对话 + 工具调用 + 离线演示、多服务商设置、嘉立创打开/挂接/同步/实时 DRC/定位/原图截图、BOM 与报告导出、启动/停止脚本与桌面快捷方式。
 
@@ -442,6 +442,8 @@ v0.2 为全量快照，常规双面板通常在数秒内完成。超大板（上
 **v0.3.5 嘉立创连接再合并与 Skill 文档约束移入板图**：连接中心不再把「嘉立创 CLI 桥接」和「MCP 通道」拆成两个通道（两者本质是同一个 `lceda-pro` 程序的普通模式与 `--mcp http` 模式），统一合并为一张「嘉立创连接 · CLI + MCP 同一套连接」卡片，MCP 模式状态、PID / 端口、工具清单、启动 / 停止按钮与受控写入开关都并入该卡片，页面只保留 `CONNECTOR 01 · JLCEDA` 与 `CONNECTOR 02 · INTELLIGENCE` 两张卡；EasyEDA API Skill 的文档规模、四条文档约束（命名 / 检索 / 执行 / 改板）与 Bridge 启停移到板图工作区左侧栏的「API 文档约束」卡片（位于「API 余额」下方），可边看板图边查约束、直接启动 / 停止 Bridge 或点「问 AI」；`skillDocBlockHtml()` 统一渲染，`toggleSkill()` / `refreshJlc()` 在板图视图下自动刷新该侧栏卡片。
 
 **v0.3.6 画板约束技能纯化**：明确 EasyEDA API Skill 的唯一用途是**约束 AI 画板与审查**，不再承担嘉立创连接：`core/easyeda_skill.py` 移除 Bridge 探测 / Node.js 依赖检测 / 子进程托管，改为纯本地文档索引、只读检索与启用开关；板图侧栏「画板约束技能」卡片去掉 Bridge 状态、启动 / 停止按钮与 `run-api-gateway.eext` 扩展提示，改为 **「是否启用这个技能」开关**（默认启用）与 **「用技能审查」** 按钮；设置项新增 `skills.easyeda_api.enabled` 并持久化，`POST /api/skills/easyeda/toggle` 取代原 start / stop 接口（`GET /api/skills/easyeda/status` 仅返回启用状态、版本与文档规模）。启用时 `core/ai.py` 向系统提示词注入画板与审查约束（依据文档、命名、坐标单位、改板走待确认变更、审查需证据与文档依据）并向 AI 提供 `easyeda_skill` 只读工具；停用后不注入约束、不提供该工具，直接调用会被拒绝。嘉立创连接仍然只走 CLI / MCP，不再需要启动任何 Bridge 或安装 EDA 扩展。
+
+**v0.3.7 板图工作区布局整理**：把「API 余额」与「画板约束」从板图左侧栏移到 **AI 副驾面板顶部**（`#aiSideTools`，`renderAiTools()` 统一渲染），左侧栏只保留当前板图、图层与标记、网络与提示；AI 副驾的快捷提问与输入框上移到卡片下方、对话记录上方，快捷提问保持单行横向滚动；板图区在有嘉立创原图时默认按「嘉立创原图」显示（与嘉立创编辑器画面一致），仍可手动切回「分析视图」。余额刷新、技能开关、技能审查与连接中心相关提示文案同步适配新位置。
 
 **后续可以接着做**：
 
