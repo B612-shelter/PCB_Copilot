@@ -4,6 +4,13 @@
 > 仓库：https://github.com/B612-shelter/PCB_Copilot
 > 本文件按版本持续记录迭代内容，配合 GitHub 提交历史作为连续开发记录。
 
+## 2026-12-25 · v0.3.4 — 连接中心合并为嘉立创统一连接卡片
+
+- 将连接中心原本三张独立的「嘉立创 EDA 专业版（CLI 桥接）」「嘉立创 MCP 通道」「EasyEDA API Skill」卡片合并为一张 **CONNECTOR 01 · JLCEDA** 统一连接卡片，减少重复入口。
+- 统一卡片内分两栏：左栏保留基础连接状态、会话列表、本地工程与嘉立创原图；右栏集中展示 CLI 桥接、MCP 通道、EasyEDA API Skill 三个通道的状态、指标与启停按钮（MCP 启停 / 写入开关、Bridge 启停 / 让 AI 试用技能）。
+- 页面下方保留独立的「AI 模型接口（CONNECTOR 02）」与「最近变更」两栏；同步更新页面说明与 `static/app.css` 的 `.jlc-unified-*` / `.channel-*` 响应式样式（窄屏自动单列）。
+- 实测：连接中心只出现一张嘉立创连接卡片，MCP 通道启动 / 停止、EasyEDA Bridge 启动 / 停止均正常刷新状态，`/api/health` 返回版本 `0.3.4`。
+
 ## 2026-12-25 · v0.3.3 — 内置 EasyEDA API Skill 接入工作台
 
 - 将嘉立创官方 `easyeda-api` Skill（v1.0.3，MIT）真正接入本地 PCB Copilot：`skills/easyeda-api/` 随项目分发，新增 `core/easyeda_skill.py` 负责元数据、文档索引、Bridge 托管与端口探测。
