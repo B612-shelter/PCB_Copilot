@@ -1,0 +1,34 @@
+name: Sync v0.3.8 overlay retry
+
+on:
+  push:
+    paths:
+      - .github/workflows/sync-v038b.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply v0.3.8 overlay
+        run: |
+          set -euo pipefail
+          rm -f /tmp/pcb_v038_overlay.zip
+          echo "downloading overlay..."
+          curl -fsSL --http1.1 --connect-timeout 25 --max-time 120 --retry 2 --retry-delay 3 --retry-all-errors "https://aka.doubaocdn.com/s/UQerxHzTuC" -o /tmp/pcb_v038_overlay.zip
+          ls -l /tmp/pcb_v038_overlay.zip
+          unzip -o /tmp/pcb_v038_overlay.zip -d .
+          rm -f .github/workflows/sync-v038.yml .github/workflows/sync-v038b.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          git commit -m "release: v0.3.8 - real copper pour zones in analysis view, single-line skill toggle, compact API balance"
+          git push origin HEAD:main
