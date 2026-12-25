@@ -34,7 +34,7 @@ RUNTIME_FILE = DATA_DIR / "runtime.json"
 
 APP_NAME = "PCB Copilot"
 APP_FULL_NAME = "PCB Copilot · AI PCB 本地工作台"
-APP_VERSION = "0.3.5"
+APP_VERSION = "0.3.6"
 
 for _d in (DATA_DIR, CAPTURE_DIR, EXPORT_DIR, BACKUP_DIR, TMP_DIR,
            INVENTORY_DIR, INVENTORY_STATE_DIR, INVENTORY_BOMS_DIR,
@@ -152,6 +152,12 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "active_view": "overview",
         "rail_collapsed": False,
     },
+    # 画板约束技能：只约束 AI 画板与审查，不参与嘉立创连接（连接由 CLI / MCP 负责）
+    "skills": {
+        "easyeda_api": {
+            "enabled": True,
+        },
+    },
 }
 
 
@@ -244,6 +250,7 @@ def public_settings(settings: dict[str, Any]) -> dict[str, Any]:
         "ai": ai,
         "jlc": jlc,
         "ui": copy.deepcopy(settings.get("ui", {})),
+        "skills": copy.deepcopy(settings.get("skills", {})),
         "demo": {
             "product": APP_FULL_NAME,
             "version": APP_VERSION,

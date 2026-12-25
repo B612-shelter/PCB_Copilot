@@ -56,7 +56,7 @@ from .config import (
     save_settings,
 )
 from .demo_board import build_demo_board
-from .easyeda_skill import EasyEdaSkillError, EasyEdaSkillService
+from .easyeda_skill import EasyEdaSkillService
 from .jlc import JlcBridge, JlcError
 from .mcp import JlcMcpClient, McpError
 from .inventory import InventoryError, InventoryService
@@ -171,6 +171,7 @@ class AppContext:
         self.bridge = self._make_bridge()
         self.mcp = JlcMcpClient(lambda: self.bridge.resolve_exe())
         self.easyeda_skill = EasyEdaSkillService()
+        self.easyeda_skill.set_enabled(self._skill_enabled_setting())
         self.attached_session: dict[str, Any] | None = None
         self.snapshot: dict[str, Any] = {}
         self.state: dict[str, Any] = {
@@ -190,6 +191,14 @@ class AppContext:
         self._auto_attach()
 
     # ---------- 设置 / 桥接 ----------
+    def _skill_enabled_setting(self) -> bool:
+        cfg = (self.settings.get("skills") or {}).get("easyeda_api")
+        if isinstance(cfg, dict):
+            return bool(cfg.get("enabled", True))
+        if isinstance(cfg, bool):
+            return cfg
+        return True
+
     def _make_bridge(self) -> JlcBridge:
         jlc = self.settings.get("jlc") or {}
         return JlcBridge(jlc.get("exe_path") or "", jlc.get("project_dirs") or [])
@@ -338,6 +347,13 @@ class AppContext:
             for k in ("allow_view_actions", "active_view", "rail_collapsed"):
                 if k in ui_in:
                     ui[k] = ui_in[k]
+            skills_in = body.get("skills") if isinstance(body.get("skills"), dict) else {}
+            ea_in = skills_in.get("easyeda_api") if isinstance(skills_in.get("easyeda_api"), dict) else {}
+            if "enabled" in ea_in:
+                skills_cfg = cur.setdefault("skills", {})
+                ea_cfg = skills_cfg.setdefault("easyeda_api", {})
+                ea_cfg["enabled"] = bool(ea_in["enabled"])
+                self.easyeda_skill.set_enabled(bool(ea_cfg["enabled"]))
             self.settings = cur
             save_settings(cur)
             self.bridge = self._make_bridge()
@@ -1261,6 +1277,13 @@ return {{
                 return {"ok": False, "error": f"嘉立创 MCP 调用失败：{ex.message}", "state": self.state_dict()}
 
         if name == "easyeda_skill":
+            if not self.easyeda_skill.enabled:
+                return {
+                    "ok": False,
+                    "error": "EasyEDA 画板约束技能当前未启用；请在板图工作区左侧栏打开「是否启用这个技能」后再调用。",
+                    "code": "SKILL_DISABLED",
+                    "state": self.state_dict(),
+                }
             res = self.easyeda_skill.ai_tool(args)
             res.setdefault("state", self.state_dict())
             return res
@@ -1443,7 +1466,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, **self.ctx.jlc_status(include_projects=True)})
                 return
             if path == "/api/skills/easyeda/status":
-                self._json({"ok": True, "skill": self.ctx.easyeda_skill.status(force_probe=True)})
+                self._json({"ok": True, "skill": self.ctx.easyeda_skill.status()})
                 return
             if path == "/api/jlc/projects":
                 self._json({"ok": True, "projects": self.ctx.bridge.discover_projects(limit=30)})
@@ -1537,17 +1560,18 @@ class Handler(BaseHTTPRequestHandler):
                 self.ctx.mcp.stop()
                 self._json({"ok": True, "mcp": self.ctx.mcp.status()})
                 return
-            if path in ("/api/skills/easyeda/start", "/api/skills/easyeda/stop"):
-                start = path.endswith("/start")
-                try:
-                    skill = self.ctx.easyeda_skill.start_bridge() if start else self.ctx.easyeda_skill.stop_bridge()
-                    self._json({"ok": True, "skill": skill})
-                except EasyEdaSkillError as ex:
+            if path == "/api/skills/easyeda/toggle":
+                skill_now = self.ctx.easyeda_skill.status()
+                if not skill_now.get("installed"):
                     self._json({
                         "ok": False,
-                        "error": {"message": ex.message, "code": ex.code},
-                        "skill": self.ctx.easyeda_skill.status(force_probe=True),
+                        "error": {"message": "未找到内置的 EasyEDA API Skill（skills/easyeda-api/SKILL.md）。", "code": "NOT_INSTALLED"},
+                        "skill": skill_now,
                     })
+                    return
+                enabled = bool(body.get("enabled", True))
+                pub = self.ctx.update_settings({"skills": {"easyeda_api": {"enabled": enabled}}})
+                self._json({"ok": True, "skill": self.ctx.easyeda_skill.status(), "settings": pub})
                 return
             m_ch = re.match(r"^/api/changes/([A-Za-z0-9_-]+)/(confirm|cancel|undo)$", path)
             if m_ch:

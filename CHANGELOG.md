@@ -4,6 +4,15 @@
 > 仓库：https://github.com/B612-shelter/PCB_Copilot
 > 本文件按版本持续记录迭代内容，配合 GitHub 提交历史作为连续开发记录。
 
+## 2026-12-25 · v0.3.6 — EasyEDA API Skill 改为纯画板约束技能（移除 Bridge，改为「是否启用这个技能」）
+
+- 明确 EasyEDA API Skill 的唯一用途是**约束 AI 画板与审查**，不负责连接嘉立创EDA：嘉立创连接已由连接中心的 CLI / MCP 完成，不再需要 Node.js、Bridge 进程或 `run-api-gateway.eext` 扩展。
+- `core/easyeda_skill.py` 移除 Bridge 探测、Node.js / `ws` 依赖检测、子进程托管与端口逻辑，改为纯本地文档索引、只读检索（`search` / `read`）和启用状态；`status()` 只返回版本、文档规模、`enabled` / `active` 与用途说明，默认启用。
+- 板图工作区左侧栏卡片改为「画板约束技能」：去掉 Bridge 状态、启动 / 停止按钮和扩展提示，新增 **「是否启用这个技能」开关**（默认已启用）与 **「用技能审查」** 按钮；四条约束改为命名 / 依据 / 画板 / 审查，全部围绕约束 AI 画板与审查。
+- 新增设置项 `skills.easyeda_api.enabled` 并持久化；新增 `POST /api/skills/easyeda/toggle`（`{"enabled": bool}`）取代原 start / stop 接口，`GET /api/skills/easyeda/status` 同步精简。
+- `core/ai.py`：启用技能时向系统提示词注入 `EASYEDA_SKILL_PROMPT`（依据文档、命名、坐标单位与代码约束、改板走待确认变更、审查需给板图证据与文档依据）并把 `easyeda_skill` 工具加入请求；停用时不注入约束、不提供该工具（`tools_for_settings`），直接调用会被服务端拒绝（`SKILL_DISABLED`）。
+- 实测：`/api/health` 返回 `0.3.6`；旧 `/api/skills/easyeda/start|stop` 已移除；切换开关后 `easyeda_skill.enabled` / 设置文件和板图侧栏 UI 同步更新，且不再探测 49620–49629 端口。
+
 ## 2026-12-25 · v0.3.5 — 嘉立创连接合并为 CLI + MCP 一套，Skill 文档约束移入板图侧栏
 
 - 连接中心不再把「嘉立创 CLI 桥接」与「MCP 通道」拆成两条通道：两者本质是同一个 `lceda-pro` 程序（普通模式与 `--mcp http` 模式），合并为一张「嘉立创连接 · CLI + MCP 同一套连接」卡片；MCP 模式状态、PID / 端口、工具清单、启动 / 停止 MCP 模式按钮与受控写入开关全部并入该卡片，页面只保留 `CONNECTOR 01 · JLCEDA` 与 `CONNECTOR 02 · INTELLIGENCE` 两张卡。

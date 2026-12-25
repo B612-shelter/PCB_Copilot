@@ -1717,34 +1717,33 @@
     const jlc = S.jlc || {};
     const skill = jlc.easyeda_skill || {};
     const installed = !!skill.installed;
+    const enabled = installed && skill.enabled !== false;
     const docs = skill.docs || {};
-    const node = skill.node || {};
-    const bridge = skill.bridge || {};
-    const running = !!bridge.running;
     const busy = !!S.ui.skillBusy;
-    const bridgeBadge = !installed
-      ? '<span class="badge amber">未加载</span>'
-      : (running
-        ? (bridge.eda_connected ? '<span class="badge teal">EDA 已连接</span>' : '<span class="badge green">Bridge 运行中</span>')
-        : '<span class="badge gray">Bridge 未启动</span>');
-    const bridgeLine = running
-      ? `运行中 · 端口 <span class="mono">${esc(bridge.port ?? '—')}</span>${bridge.pid ? ` · PID <span class="mono">${esc(bridge.pid)}</span>` : ''}${bridge.external ? ' · 外部进程' : ''}`
-      : (node.available && skill.deps_ready ? '未启动 · 需要时可在下方启动，供 EDA 扩展接入' : '未启动 · 缺少 Node.js 或 ws 依赖');
-    const noticeHtml = !installed
+    const badge = !installed
+      ? '<span class="badge amber">未安装</span>'
+      : (enabled ? '<span class="badge teal">已启用</span>' : '<span class="badge gray">未启用</span>');
+    const warnHtml = !installed
       ? `<div class="skill-doc-warn">未找到 <span class="mono">skills/easyeda-api/SKILL.md</span>，请确认技能目录完整。</div>`
-      : (running && !bridge.eda_connected
-        ? `<div class="skill-doc-warn info">等待 EDA 扩展注册：请在嘉立创 EDA 中启用 <a href="https://ext.lceda.cn/item/oshwhub/run-api-gateway" target="_blank" rel="noopener">run-api-gateway.eext</a>。</div>`
-        : '');
+      : '';
     return `<div class="side-block">
       <div class="side-head">
-        <span class="side-title">API 文档约束</span>
-        <button class="side-action" type="button" data-action="skill-ask">${icon('sparkles')}问 AI</button>
+        <span class="side-title">画板约束</span>
+        <button class="side-action" type="button" data-action="skill-review" ${(!installed || !enabled) ? 'disabled' : ''}>${icon('sparkles')}技能审查</button>
       </div>
-      <div class="skill-doc-card">
+      <div class="skill-doc-card ${enabled ? '' : 'is-off'}">
         <div class="skill-doc-top">
           <span class="skill-doc-name">EasyEDA API Skill <span class="mono">v${esc(skill.version || '—')}</span></span>
-          ${bridgeBadge}
+          ${badge}
         </div>
+        <div class="skill-doc-purpose">只用于约束 AI 画板与审查；嘉立创EDA 连接由 MCP 负责，本技能不参与连接。</div>
+        <button class="skill-toggle" type="button" role="switch" aria-checked="${enabled ? 'true' : 'false'}" data-action="skill-toggle" ${(busy || !installed) ? 'disabled' : ''} title="${enabled ? '点击停用该技能' : '点击启用该技能'}">
+          <span class="skill-switch ${enabled ? 'on' : ''}"><span class="skill-knob"></span></span>
+          <span class="skill-toggle-text">
+            <b>是否启用这个技能：${busy ? '切换中…' : (enabled ? '已启用' : '未启用')}</b>
+            <small>${enabled ? 'AI 画板与审查将遵守该技能的文档约束' : '开启后 AI 将按技能文档约束画板与审查'}</small>
+          </span>
+        </button>
         <div class="skill-doc-stats">
           <span><b>${docs.total ?? 0}</b> 篇文档</span>
           <span>API 类 ${docs.classes ?? 0}</span>
@@ -1754,18 +1753,11 @@
         </div>
         <div class="skill-doc-rules">
           <div class="skill-doc-rule"><b>命名</b><span>中文统一「嘉立创EDA」，英文统一「EasyEDA」</span></div>
-          <div class="skill-doc-rule"><b>检索</b><span>AI 用 <code>easyeda_skill</code> 按需查文档；只读，不直接改板</span></div>
-          <div class="skill-doc-rule"><b>执行</b><span>Bridge 内代码必须 <code>return</code> 结果、<code>await</code> 异步调用，禁用 Node.js API</span></div>
-          <div class="skill-doc-rule"><b>改板</b><span>先生成待确认变更，经你确认后才受控写入</span></div>
+          <div class="skill-doc-rule"><b>依据</b><span>画板 / 审查前用 <code>easyeda_skill</code> 查官方文档，不编造 API、单位与规则</span></div>
+          <div class="skill-doc-rule"><b>画板</b><span>PCB 1 unit = 1mil、原理图 1 unit = 0.01inch；改板先生成待确认变更，经你确认后才受控写入</span></div>
+          <div class="skill-doc-rule"><b>审查</b><span>每条结论给出板图证据与文档依据；数据不足就明确说明，不编造 DRC 或制造规则</span></div>
         </div>
-        <div class="skill-doc-bridge">Bridge：${bridgeLine}</div>
-        ${noticeHtml}
-        <div class="skill-doc-actions">
-          ${running
-            ? `<button class="btn ghost sm" type="button" data-action="skill-stop" ${(busy || bridge.external) ? 'disabled' : ''}>${icon('stop')}${busy ? '停止中…' : (bridge.external ? '由外部进程运行' : '停止 Bridge')}</button>`
-            : `<button class="btn primary sm" type="button" data-action="skill-start" ${(busy || !installed || !node.available || !skill.deps_ready) ? 'disabled' : ''}>${icon('play')}${busy ? '启动中…' : '启动 Bridge'}</button>`}
-          ${skill.last_error ? `<span class="skill-doc-err">${esc(skill.last_error)}</span>` : ''}
-        </div>
+        ${warnHtml}
       </div>
     </div>`;
   }
@@ -2283,7 +2275,7 @@
         <div>
           <div class="eyebrow">Connections</div>
           <h1 class="page-title">连接中心</h1>
-          <p class="page-sub">嘉立创 EDA 的 CLI 与 MCP 是同一套本地连接，统一在这里管理；旁边是兼容 OpenAI 的 AI 接口。EasyEDA API Skill 的文档规模与使用约束已放到板图工作区侧栏，方便边看板图边查。</p>
+          <p class="page-sub">嘉立创EDA 的 CLI 与 MCP 是同一套本地连接，统一在这里管理；旁边是兼容 OpenAI 的 AI 接口。画板约束技能（是否启用）位于板图工作区侧栏，只约束 AI 画板与审查，不参与嘉立创连接。</p>
         </div>
         <div class="page-actions">
           <button class="btn ghost" type="button" data-action="refresh-jlc">${icon('refresh')}刷新状态</button>
@@ -2298,7 +2290,7 @@
           <div class="cc-head-main">
             <div class="cc-kicker">CONNECTOR 01 · JLCEDA</div>
             <div class="cc-title">嘉立创 EDA 专业版 ${jlcBadge}</div>
-            <div class="cc-desc">同一条嘉立创连接：CLI 负责读取工程快照、挂接会话、定位与截图；MCP 是同一个 <span class="mono">lceda-pro</span> 程序的 <span class="mono">--mcp http</span> 模式，供 AI 查询 API 文档、调用只读命令与受控写入，不再拆成两条通道。EasyEDA API 文档与约束已放到板图工作区侧栏。</div>
+            <div class="cc-desc">同一条嘉立创连接：CLI 负责读取工程快照、挂接会话、定位与截图；MCP 是同一个 <span class="mono">lceda-pro</span> 程序的 <span class="mono">--mcp http</span> 模式，供 AI 查询 API 文档、调用只读命令与受控写入，不再拆成两条通道。EasyEDA 画板约束技能在板图工作区侧栏开关，只约束 AI 画板与审查，不参与嘉立创连接。</div>
           </div>
         </div>
 
@@ -3052,29 +3044,23 @@
     }
   }
 
-  async function toggleSkill(start) {
+  async function toggleSkill(enabled) {
     if (S.ui.skillBusy) return;
     S.ui.skillBusy = true;
-    if (S.view === 'connect') renderConnect();
     if (S.view === 'board') renderBoardSide();
     try {
-      const res = await apiPost(start ? '/api/skills/easyeda/start' : '/api/skills/easyeda/stop', {});
+      const res = await apiPost('/api/skills/easyeda/toggle', { enabled: !!enabled });
       if (res.skill) S.jlc = { ...S.jlc, easyeda_skill: res.skill };
+      if (res.settings) S.settings = res.settings;
       if (res.ok) {
-        if (start) {
-          const port = res.skill?.bridge?.port;
-          toast(port ? `EasyEDA Bridge 已启动，监听端口 ${port}` : 'EasyEDA Bridge 已启动', 'success', 3200);
-        } else {
-          toast('EasyEDA Bridge 已停止', 'success', 2800);
-        }
+        toast(enabled ? '已启用 EasyEDA 画板约束技能：AI 画板与审查将遵守文档约束' : '已停用 EasyEDA 画板约束技能', 'success', 3000);
       } else {
-        toast((res.error && res.error.message) || 'EasyEDA Bridge 操作失败', 'error', 6500);
+        toast((res.error && res.error.message) || '切换画板约束技能失败', 'error', 5000);
       }
     } catch (err) {
-      toast('EasyEDA Bridge 操作失败：' + ((err.payload && err.payload.error && err.payload.error.message) || err.message || String(err)), 'error', 6500);
+      toast('切换画板约束技能失败：' + ((err.payload && err.payload.error && err.payload.error.message) || err.message || String(err)), 'error', 5500);
     } finally {
       S.ui.skillBusy = false;
-      if (S.view === 'connect') renderConnect();
       if (S.view === 'board') renderBoardSide();
       refreshJlc().catch(() => {});
     }
@@ -5218,9 +5204,16 @@
       case 'open-settings-jlc': openSettings('jlc'); break;
       case 'mcp-start': toggleMcp(true); break;
       case 'mcp-stop': toggleMcp(false); break;
-      case 'skill-start': toggleSkill(true); break;
-      case 'skill-stop': toggleSkill(false); break;
-      case 'skill-ask': goBoardThenChat('请先调用 easyeda_skill 工具查看技能状态并检索相关资料，然后介绍一下 EasyEDA API Skill 能做什么、在嘉立创 EDA 专业版里怎么用。'); break;
+      case 'skill-toggle': toggleSkill(!(S.jlc?.easyeda_skill?.enabled !== false)); break;
+      case 'skill-review': {
+        const sk = S.jlc?.easyeda_skill || {};
+        if (!sk.installed || sk.enabled === false) {
+          toast('请先在板图左侧栏开启「是否启用这个技能」', 'error', 3200);
+          break;
+        }
+        goBoardThenChat('请依据已启用的 EasyEDA 画板约束技能，对当前板图做一次审查：先说明你检索了哪些技能文档，再按技能约束逐条列出问题、板图证据、判断依据、风险等级和可执行修改建议；只依据板图数据与文档，不要编造 DRC 或制造规则。');
+        break;
+      }
       default: break;
     }
   }

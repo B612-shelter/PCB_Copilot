@@ -1,31 +1,19 @@
 # -*- coding: utf-8 -*-
-"""内置 EasyEDA API Skill（嘉立创官方 API 参考 + WebSocket Bridge）的本地加载、检索与托管。
+"""内置 EasyEDA API Skill（嘉立创官方 API 参考文档）的本地加载与只读检索。
 
-只依赖 Python 标准库：
-- 读取 skills/easyeda-api 的元数据与文档规模；
-- 为 AI 副驾提供只读的文档检索 / 精读工具；
-- 托管（启动 / 停止）skills/easyeda-api/scripts/bridge-server.mjs，
-  并探测 49620-49629 端口上的 Bridge 与嘉立创 EDA 扩展连接状态。
+本技能的唯一用途是约束 AI 的画板与审查行为：
+- 启用后，AI 副驾可按需检索 / 精读 287 篇官方 API 文档，并遵守画板与审查约束；
+- 不负责连接嘉立创EDA、不启动 Bridge、不安装扩展；嘉立创连接由 CLI / MCP 承担。
 """
 from __future__ import annotations
 
-import concurrent.futures
-import http.client
-import json
-import os
 import re
-import shutil
-import subprocess
 import threading
-import time
 from pathlib import Path
 from typing import Any
 
-from .config import DATA_DIR, EASYEDA_SKILL_DIR
+from .config import EASYEDA_SKILL_DIR
 
-BRIDGE_PORTS = list(range(49620, 49630))
-BRIDGE_SERVICE = "easyeda-bridge"
-BRIDGE_LOG_FILE = DATA_DIR / "easyeda_bridge.log"
 MAX_READ_CHARS = 14000
 
 
@@ -36,44 +24,31 @@ class EasyEdaSkillError(Exception):
         self.code = code
 
 
-def _http_get_json(port: int, path: str, timeout: float = 0.35) -> dict[str, Any] | None:
-    conn = None
-    try:
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
-        conn.request("GET", path)
-        resp = conn.getresponse()
-        raw = resp.read(512 * 1024)
-        if resp.status != 200:
-            return None
-        data = json.loads(raw.decode("utf-8", "replace"))
-        return data if isinstance(data, dict) else None
-    except Exception:
-        return None
-    finally:
-        try:
-            if conn is not None:
-                conn.close()
-        except Exception:
-            pass
-
-
 class EasyEdaSkillService:
     def __init__(self, skill_dir: Path | None = None) -> None:
         self.skill_dir = Path(skill_dir or EASYEDA_SKILL_DIR)
         self._lock = threading.RLock()
-        self._proc: subprocess.Popen | None = None
-        self._log_fp: Any = None
-        self._started_at: float | None = None
-        self._last_error: str = ""
-        self._bridge_port: int | None = None
-        self._probe_cache: dict[str, Any] | None = None
-        self._probe_ts: float = 0.0
-        self._node_cache: dict[str, Any] | None = None
+        self._enabled = True
         self._index: list[dict[str, Any]] | None = None
 
     # ------------------------------------------------------------------
-    # 基础信息
+    # 基础信息 / 启用开关
     # ------------------------------------------------------------------
+    @property
+    def enabled(self) -> bool:
+        with self._lock:
+            return bool(self._enabled)
+
+    @property
+    def active(self) -> bool:
+        """实际生效：已启用且技能文档存在。"""
+        with self._lock:
+            return bool(self._enabled and self._installed())
+
+    def set_enabled(self, enabled: bool) -> None:
+        with self._lock:
+            self._enabled = bool(enabled)
+
     def _installed(self) -> bool:
         return (self.skill_dir / "SKILL.md").is_file()
 
@@ -108,159 +83,25 @@ class EasyEdaSkillService:
             if d.is_dir():
                 guides += sum(1 for p in d.rglob("*.md") if p.is_file())
         stats["guides"] = guides
-        stats["total"] = sum(1 for p in self.skill_dir.rglob("*.md") if p.is_file() and "node_modules" not in p.parts)
+        stats["total"] = sum(
+            1 for p in self.skill_dir.rglob("*.md")
+            if p.is_file() and "node_modules" not in p.parts
+        )
         return stats
 
-    def _node_info(self) -> dict[str, Any]:
-        if self._node_cache is not None:
-            return dict(self._node_cache)
-        candidates: list[str] = []
-        env_node = os.environ.get("PCB_COPILOT_NODE", "").strip()
-        if env_node:
-            candidates.append(env_node)
-        pf = os.environ.get("ProgramFiles", r"C:\Program Files")
-        pf86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
-        home = Path.home()
-        candidates += [
-            str(Path(pf) / "nodejs" / "node.exe"),
-            str(Path(pf86) / "nodejs" / "node.exe"),
-            str(home / "AppData" / "Roaming" / "npm" / "node.exe"),
-            str(home / "AppData" / "Local" / "Programs" / "nodejs" / "node.exe"),
-            r"E:\Node\node.exe",
-            r"D:\Node\node.exe",
-        ]
-        which = shutil.which("node")
-        if which:
-            candidates.append(which)
-        node_path = ""
-        for c in candidates:
-            try:
-                if c and Path(c).is_file():
-                    node_path = str(Path(c).resolve())
-                    break
-            except Exception:
-                continue
-        version = ""
-        if node_path:
-            try:
-                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-                out = subprocess.run([node_path, "--version"], capture_output=True, text=True, timeout=4, creationflags=flags)
-                if out.returncode == 0:
-                    version = (out.stdout or out.stderr or "").strip()
-            except Exception:
-                version = ""
-        info = {"available": bool(node_path), "path": node_path, "version": version or ("已检测到" if node_path else "")}
-        self._node_cache = info
-        return dict(info)
-
-    def _deps_ready(self) -> bool:
-        return (self.skill_dir / "node_modules" / "ws" / "package.json").is_file()
-
-    # ------------------------------------------------------------------
-    # Bridge 探测 / 托管
-    # ------------------------------------------------------------------
-    def _probe_port(self, port: int) -> dict[str, Any] | None:
-        health = _http_get_json(port, "/health", timeout=0.3)
-        if not health or health.get("service") != BRIDGE_SERVICE:
-            return None
-        windows = _http_get_json(port, "/eda-windows", timeout=0.35) or {}
-        return {
-            "port": port,
-            "health": health,
-            "windows": windows.get("windows") if isinstance(windows.get("windows"), list) else [],
-            "active_window": windows.get("activeWindowId") or health.get("activeWindowId"),
-            "window_count": int(windows.get("count") or health.get("edaWindowCount") or 0),
-            "eda_connected": bool(health.get("edaConnected")),
-        }
-
-    def _probe_bridge(self, force: bool = False) -> dict[str, Any] | None:
-        now = time.time()
-        if not force and self._probe_cache is not None and now - self._probe_ts < 1.0:
-            return dict(self._probe_cache) if self._probe_cache else None
-        if not force and self._probe_cache is None and now - self._probe_ts < 1.0:
-            return None
-        ports = list(BRIDGE_PORTS)
-        if self._bridge_port in ports:
-            ports.remove(self._bridge_port)
-            ports.insert(0, self._bridge_port)
-        found: dict[str, Any] | None = None
-        try:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=len(ports)) as pool:
-                futures = {pool.submit(self._probe_port, p): p for p in ports}
-                for fut in concurrent.futures.as_completed(futures):
-                    try:
-                        res = fut.result()
-                    except Exception:
-                        res = None
-                    if res and found is None:
-                        found = res
-                        for f in futures:
-                            f.cancel()
-                        break
-        except Exception:
-            found = None
-        if found:
-            self._bridge_port = int(found["port"])
-            self._probe_cache = found
-        else:
-            self._probe_cache = None
-            # 若之前记录过端口，进程没了就清掉，下次重新全量扫描
-            self._bridge_port = self._bridge_port if self._bridge_port else None
-        self._probe_ts = time.time()
-        return dict(found) if found else None
-
-    def _tail_log(self, max_chars: int = 800) -> str:
-        try:
-            if BRIDGE_LOG_FILE.is_file():
-                data = BRIDGE_LOG_FILE.read_text(encoding="utf-8", errors="replace")
-                return data[-max_chars:].strip()
-        except Exception:
-            pass
-        return ""
-
-    def _cleanup_dead_proc(self) -> None:
-        proc = self._proc
-        if proc is not None and proc.poll() is not None:
-            rc = proc.returncode
-            self._proc = None
-            try:
-                if self._log_fp is not None:
-                    self._log_fp.close()
-            except Exception:
-                pass
-            self._log_fp = None
-            self._started_at = None
-            self._bridge_port = None
-            self._probe_cache = None
-            self._probe_ts = 0.0
-            tail = self._tail_log(400)
-            if not self._last_error:
-                self._last_error = f"Bridge 进程已退出（退出码 {rc}）" + (f"：{tail}" if tail else "")
-
-    def status(self, force_probe: bool = False) -> dict[str, Any]:
+    def status(self) -> dict[str, Any]:
         with self._lock:
-            self._cleanup_dead_proc()
             installed = self._installed()
-            meta = self._parse_meta() if installed else {"name": "easyeda-api", "version": "—", "author": "JLCEDA", "license": "MIT"}
-            docs = self._docs_stats() if installed else {"classes": 0, "enums": 0, "interfaces": 0, "types": 0, "guides": 0, "total": 0}
-            node = self._node_info()
-            deps_ready = self._deps_ready()
-            info = self._probe_bridge(force=force_probe)
-            managed = bool(self._proc is not None and self._proc.poll() is None)
-            pid = self._proc.pid if managed else None
-            bridge = {
-                "running": bool(info),
-                "managed": managed,
-                "pid": pid,
-                "port": info["port"] if info else None,
-                "eda_connected": bool(info["eda_connected"]) if info else False,
-                "windows": info["windows"] if info else [],
-                "active_window": info["active_window"] if info else None,
-                "window_count": info["window_count"] if info else 0,
-                "external": bool(info and not managed),
+            meta = self._parse_meta() if installed else {
+                "name": "easyeda-api", "version": "—", "author": "JLCEDA", "license": "MIT",
+            }
+            docs = self._docs_stats() if installed else {
+                "classes": 0, "enums": 0, "interfaces": 0, "types": 0, "guides": 0, "total": 0,
             }
             return {
                 "installed": installed,
+                "enabled": bool(self._enabled),
+                "active": bool(installed and self._enabled),
                 "name": meta.get("name") or "easyeda-api",
                 "version": meta.get("version") or "—",
                 "author": meta.get("author") or "JLCEDA",
@@ -268,129 +109,9 @@ class EasyEdaSkillService:
                 "path": str(self.skill_dir),
                 "skill_md": str(self.skill_dir / "SKILL.md"),
                 "docs": docs,
-                "node": node,
-                "deps_ready": deps_ready,
-                "bridge": bridge,
-                "log_path": str(BRIDGE_LOG_FILE),
-                "last_error": self._last_error,
-                "started_at": self._started_at,
+                # 只用于约束画板与审查，不参与嘉立创连接
+                "purpose": "约束 AI 画板与审查（只读文档）；不参与嘉立创EDA 连接",
             }
-
-    def start_bridge(self) -> dict[str, Any]:
-        with self._lock:
-            self._cleanup_dead_proc()
-            st = self.status(force_probe=True)
-            if not st["installed"]:
-                raise EasyEdaSkillError("未找到内置的 EasyEDA API Skill（skills/easyeda-api/SKILL.md）。", "NOT_INSTALLED")
-            if st["bridge"]["running"]:
-                return st
-            node = st["node"]
-            if not node.get("available"):
-                raise EasyEdaSkillError("未检测到 Node.js（需要 Node.js 18+）。请安装 Node.js，或设置环境变量 PCB_COPILOT_NODE 指向 node.exe。", "NODE_MISSING")
-            if not st["deps_ready"]:
-                raise EasyEdaSkillError("缺少 Node.js 依赖（node_modules/ws）。请先在 skills/easyeda-api 目录执行 npm install。", "DEPS_MISSING")
-            script = self.skill_dir / "scripts" / "bridge-server.mjs"
-            if not script.is_file():
-                raise EasyEdaSkillError("未找到 skills/easyeda-api/scripts/bridge-server.mjs。", "SCRIPT_MISSING")
-            try:
-                BRIDGE_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-                log_fp = open(BRIDGE_LOG_FILE, "a", encoding="utf-8", errors="replace")
-                log_fp.write(f"\n--- PCB Copilot 启动 Bridge · {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n")
-                log_fp.flush()
-                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-                proc = subprocess.Popen(
-                    [node["path"], str(script)],
-                    cwd=str(self.skill_dir),
-                    stdin=subprocess.DEVNULL,
-                    stdout=log_fp,
-                    stderr=subprocess.STDOUT,
-                    creationflags=flags,
-                    close_fds=True,
-                )
-                self._proc = proc
-                self._log_fp = log_fp
-                self._started_at = time.time()
-                self._last_error = ""
-                self._bridge_port = None
-                self._probe_cache = None
-                self._probe_ts = 0.0
-            except Exception as ex:
-                self._last_error = f"无法启动 Bridge 进程：{ex}"
-                raise EasyEdaSkillError(self._last_error, "SPAWN_FAILED") from ex
-
-            deadline = time.time() + 6.0
-            info = None
-            while time.time() < deadline:
-                if proc.poll() is not None:
-                    break
-                info = self._probe_bridge(force=True)
-                if info:
-                    break
-                time.sleep(0.18)
-            if info:
-                self._bridge_port = int(info["port"])
-                return self.status(force_probe=True)
-
-            rc = proc.poll()
-            tail = self._tail_log(500)
-            if rc is None:
-                try:
-                    proc.terminate()
-                    proc.wait(timeout=2)
-                except Exception:
-                    try:
-                        proc.kill()
-                    except Exception:
-                        pass
-            self._proc = None
-            try:
-                if self._log_fp is not None:
-                    self._log_fp.close()
-            except Exception:
-                pass
-            self._log_fp = None
-            self._started_at = None
-            self._last_error = (
-                f"Bridge 启动失败（{'退出码 ' + str(rc) if rc is not None else '等待端口超时'}）"
-                + (f"：{tail[-400:]}" if tail else "，请查看 data/easyeda_bridge.log")
-            )
-            raise EasyEdaSkillError(self._last_error, "START_FAILED")
-
-    def stop_bridge(self) -> dict[str, Any]:
-        with self._lock:
-            proc = self._proc
-            if proc is not None and proc.poll() is None:
-                try:
-                    proc.terminate()
-                    proc.wait(timeout=3)
-                except Exception:
-                    try:
-                        proc.kill()
-                        proc.wait(timeout=2)
-                    except Exception:
-                        pass
-                self._proc = None
-                self._started_at = None
-                self._last_error = ""
-            elif proc is not None:
-                self._cleanup_dead_proc()
-            else:
-                info = self._probe_bridge(force=True)
-                if info:
-                    raise EasyEdaSkillError(
-                        f"端口 {info['port']} 上的 Bridge 由外部进程启动，工作台无法直接停止；请到启动它的终端中停止。",
-                        "EXTERNAL_BRIDGE",
-                    )
-            try:
-                if self._log_fp is not None:
-                    self._log_fp.close()
-            except Exception:
-                pass
-            self._log_fp = None
-            self._bridge_port = None
-            self._probe_cache = None
-            self._probe_ts = 0.0
-            return self.status(force_probe=True)
 
     # ------------------------------------------------------------------
     # 文档索引 / 检索（给 AI 副驾的只读工具）
@@ -426,7 +147,7 @@ class EasyEdaSkillService:
                     "is_class": rel.startswith("references/classes/"),
                     "is_quick": p.name == "_quick-reference.md",
                 })
-        # 排序：SKILL.md 最前，其次是分类文档，再是指南
+
         def _rank(d: dict[str, Any]) -> tuple[int, str]:
             r = 3
             if d["path"] == "SKILL.md":
@@ -436,6 +157,7 @@ class EasyEdaSkillService:
             elif d["path"].startswith("references/"):
                 r = 2
             return (r, d["path"])
+
         docs.sort(key=_rank)
         self._index = docs
         return docs
@@ -465,7 +187,7 @@ class EasyEdaSkillService:
     def search(self, query: str, limit: int = 6) -> dict[str, Any]:
         query = str(query or "").strip()
         if not query:
-            raise EasyEdaSkillError("请提供检索关键词（例如 PCB_PrimitiveComponent modify、DRC、扩展清单）。", "EMPTY_QUERY")
+            raise EasyEdaSkillError("请提供检索关键词（例如 PCB_PrimitiveComponent modify、DRC、封装、坐标单位）。", "EMPTY_QUERY")
         if not self._installed():
             raise EasyEdaSkillError("EasyEDA API Skill 尚未安装到工作台。", "NOT_INSTALLED")
         try:
@@ -557,11 +279,17 @@ class EasyEdaSkillService:
         }
 
     # ------------------------------------------------------------------
-    # AI 工具入口
+    # AI 工具入口（只读，仅用于约束画板与审查）
     # ------------------------------------------------------------------
     def ai_tool(self, args: dict[str, Any] | None = None) -> dict[str, Any]:
         args = args or {}
         action = str(args.get("action") or "").strip().lower()
+        if not self._enabled:
+            return {
+                "ok": False,
+                "error": "EasyEDA 画板约束技能当前未启用；请在板图工作区左侧栏打开「是否启用这个技能」后再调用。",
+                "code": "SKILL_DISABLED",
+            }
         try:
             if action == "search":
                 query = str(args.get("query") or "").strip()
@@ -581,16 +309,10 @@ class EasyEdaSkillService:
                     **res,
                 }
             if action == "status":
-                st = self.status(force_probe=True)
-                bridge = st["bridge"]
-                state_desc = (
-                    f"Bridge 运行中（端口 {bridge['port']}，" + ("嘉立创 EDA 已连接" if bridge["eda_connected"] else "等待嘉立创 EDA 扩展连接") + "）"
-                    if bridge["running"]
-                    else "Bridge 未启动"
-                )
+                st = self.status()
                 return {
                     "ok": True,
-                    "summary": f"EasyEDA API Skill 已内置（v{st['version']}），{state_desc}",
+                    "summary": f"EasyEDA 画板约束技能已启用（v{st['version']}，{st['docs']['total']} 篇文档，仅用于约束 AI 画板与审查）",
                     "tool": "easyeda_skill",
                     "skill": st,
                 }

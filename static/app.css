@@ -1010,7 +1010,7 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .mcp-tool-chip { display: inline-flex; align-items: center; padding: 4px 9px; border-radius: 8px; border: 1px solid rgba(91, 157, 255, 0.26); background: rgba(91, 157, 255, 0.08); color: #b6cdf0; font-size: 11.5px; }
 
 /* ==========================================================================
-   v0.3.5 · 嘉立创 EDA 统一连接卡片（CLI + MCP 同一套连接）与板图侧栏 Skill 文档约束
+   v0.3.6 · 嘉立创连接卡片（CLI + MCP 同一套连接）与板图侧栏「画板约束技能」开关
    ========================================================================== */
 .jlc-unified-card { margin-bottom: 16px; }
 .jlc-unified-grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr); gap: 20px; align-items: start; }
@@ -1021,22 +1021,30 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 
 /* 板图工作区侧栏 · EasyEDA API 文档约束 */
 .skill-doc-card { border: 1px solid rgba(167, 139, 250, 0.24); background: linear-gradient(160deg, rgba(36, 30, 68, 0.55), rgba(12, 21, 37, 0.78)); border-radius: 13px; padding: 10px 11px; }
+.skill-doc-card.is-off { border-color: rgba(148, 163, 184, 0.2); background: linear-gradient(160deg, rgba(30, 36, 52, 0.55), rgba(12, 21, 37, 0.78)); }
 .skill-doc-top { display: flex; align-items: center; justify-content: space-between; gap: 7px; flex-wrap: wrap; }
 .skill-doc-name { font-size: 12px; font-weight: 650; color: #e6e0ff; }
 .skill-doc-name .mono { font-size: 10.5px; font-weight: 500; color: #b8a8e8; }
-.skill-doc-stats { display: flex; flex-wrap: wrap; gap: 5px 9px; font-size: 10.4px; color: #9eb0cb; margin-top: 7px; padding-bottom: 8px; border-bottom: 1px solid rgba(148, 163, 184, 0.12); }
+.skill-doc-purpose { margin-top: 6px; font-size: 10.5px; line-height: 1.55; color: #9eb0cb; }
+.skill-toggle { margin-top: 8px; width: 100%; display: flex; align-items: center; gap: 9px; text-align: left; padding: 8px 9px; border-radius: 10px; border: 1px solid rgba(167, 139, 250, 0.28); background: rgba(167, 139, 250, 0.08); color: inherit; cursor: pointer; font: inherit; transition: border-color .16s, background .16s; }
+.skill-toggle:hover { border-color: rgba(167, 139, 250, 0.5); background: rgba(167, 139, 250, 0.13); }
+.skill-toggle:disabled { opacity: 0.55; cursor: default; }
+.skill-switch { position: relative; flex: 0 0 auto; width: 34px; height: 19px; border-radius: 999px; background: rgba(148, 163, 184, 0.28); border: 1px solid rgba(148, 163, 184, 0.25); transition: background .16s, border-color .16s; }
+.skill-switch.on { background: rgba(45, 212, 191, 0.75); border-color: rgba(45, 212, 191, 0.8); }
+.skill-knob { position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: #f1f5fb; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); transition: transform .16s ease; }
+.skill-switch.on .skill-knob { transform: translateX(15px); }
+.skill-toggle-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.skill-toggle-text b { font-size: 10.8px; font-weight: 650; color: #e6e0ff; line-height: 1.35; }
+.skill-toggle-text small { font-size: 9.9px; line-height: 1.45; color: #93a5bf; }
+.skill-doc-card.is-off .skill-toggle { border-color: rgba(148, 163, 184, 0.22); background: rgba(148, 163, 184, 0.06); }
+.skill-doc-card.is-off .skill-toggle-text b { color: #c7d2e5; }
+.skill-doc-stats { display: flex; flex-wrap: wrap; gap: 5px 9px; font-size: 10.4px; color: #9eb0cb; margin-top: 8px; padding-bottom: 8px; border-bottom: 1px solid rgba(148, 163, 184, 0.12); }
 .skill-doc-stats b { color: #e9f0fb; font-weight: 650; }
 .skill-doc-rules { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
 .skill-doc-rule { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 6px; font-size: 10.6px; line-height: 1.58; color: #a9b9d3; }
 .skill-doc-rule b { color: #cfc4f5; font-weight: 650; }
 .skill-doc-rule code { font: 500 10px var(--mono); color: #e3d8ff; background: rgba(167, 139, 250, 0.1); border: 1px solid rgba(167, 139, 250, 0.18); border-radius: 4px; padding: 0 3px; }
-.skill-doc-bridge { margin-top: 8px; padding-top: 7px; border-top: 1px solid rgba(148, 163, 184, 0.12); font-size: 10.5px; color: var(--muted); line-height: 1.55; }
 .skill-doc-warn { margin-top: 7px; padding: 6px 8px; border-radius: 8px; border: 1px solid rgba(247, 185, 85, 0.25); background: rgba(247, 185, 85, 0.07); color: #e3c28b; font-size: 10.5px; line-height: 1.55; }
-.skill-doc-warn.info { border-color: rgba(91, 157, 255, 0.25); background: rgba(91, 157, 255, 0.07); color: #b6cdf0; }
-.skill-doc-warn a { color: #9cc2ff; }
-.skill-doc-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-top: 9px; }
-.skill-doc-actions .btn { flex: 1 1 auto; justify-content: center; }
-.skill-doc-err { width: 100%; font-size: 10px; line-height: 1.5; color: #f0b3b9; }
 @media (max-width: 1020px) {
   .jlc-unified-grid { grid-template-columns: 1fr; }
   .jlc-col + .jlc-col { padding-left: 0; border-left: none; border-top: 1px solid rgba(148, 163, 184, 0.11); padding-top: 14px; }
