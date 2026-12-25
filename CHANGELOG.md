@@ -4,6 +4,15 @@
 > 仓库：https://github.com/B612-shelter/PCB_Copilot
 > 本文件按版本持续记录迭代内容，配合 GitHub 提交历史作为连续开发记录。
 
+## 2026-12-25 · v0.3.9 — 同步板图默认进入分析视图；AI 副驾改为正常聊天布局；连接器 / P1 按真实封装外形渲染
+
+- **同步默认分析视图**：`static/app.js` 的 `syncBoard()` 成功后与 `boot()` 初始加载后把 `S.ui.viewMode` 设为 `'analysis'`（不再自动跳到「嘉立创原图」）；`captureNow()` 与手动点击「嘉立创原图」仍保持 capture 行为。点击「同步板图」后按钮立即处于「分析视图」，同步完成仍停留分析视图。
+- **AI 副驾聊天布局**：`static/index.html` 把 `#aiMessages` 从输入区下方移到 `.ai-side-tools` 之后、`.ai-composer` 之前，面板顺序变为 标题栏 → 画板约束 → 欢迎卡片 / 对话记录 → 快捷提问 + 输入框；`static/app.css` 的 `.ai-composer` 去掉 `border-bottom`，改为 `border-top` + 顶部阴影固定在底部。1600×1000 实测：标题 61px、画板约束 45px、对话区 714px（欢迎卡片顶 176px）、输入区 122px 贴底；1366×768 实测：对话区 482px、输入区 122px 贴底，页面无纵向滚动。
+- **连接器真实包围盒采集**：`core/jlc_snapshot.js` 在输出器件前用 `eda.pcb_Primitive.getPrimitivesBBox([c.primitiveId])` 批量采集每个器件的真实封装包围盒（含旋转 / 丝印 / 焊盘），快照 `components[]` 新增 `bbox`；`core/board.py` 把 `bbox` 经 `tx/ty` 转换为板图坐标下的 `body{cx,cy,w,h}`，只有既无 bbox 又无焊盘时才使用 `_fallback_body`。
+- **通孔焊盘混合单位修正**：`core/board.py` 的 `_parse_pad_shape()` 增加 `has_hole` 参数，对嘉立创 V4.1.126 通孔 `ELLIPSE / OVAL` 焊盘如 `["ELLIPSE",2,78.7]`（宽为 mm、高为 mil）按 `w *= 39.3700787` 还原为统一 mil 坐标；SMD `OVAL` 与所有 `RECT` 保持不变。
+- **连接器分类与绘制**：`_guess_comp_kind()` 扩充接线端子 / 排针 / 连接器封装与位号关键词（`terminal`、`wj500` / `wj501`、`接线`、`P/J/CN/CON/USB + 数字` 等），安装孔关键词补 `螺丝 / mounting / standoff`；`static/app.js` 的 `compBBox()` 改用 `body.cx/cy` 定位，`_drawBody()` 的连接器分支按真实尺寸绘制外壳、内框与进线侧条纹；检查器副标题、底部检查条与悬浮提示新增「连接器 / 接头」等器件类型标签。
+- **实测（MP4560-DCDC模块_copy，2 层板，26 器件 / 67 焊盘）**：live sync 后 `P1`（`CONN-TH_2P-P5.00_WJ500V-5.08-2P`）`kind=connector`，`body` 为 413.561×413.461mil（约 10.5×10.5mm，中心 (1770.269, 589.821)），两个通孔焊盘均为 78.74×78.7mil（约 2mm 圆）；分析视图右侧 P1 显示大型 2P 接线端子外形与两个圆焊盘，点选后检查条显示「顶层 · 连接器 / 接头 · 2 焊盘 · (44.42, 15) mm · 旋转 90°」；页面无控制台报错。`APP_VERSION` 升至 `0.3.9`，`README.md` 同步更新。
+
 ## 2026-12-25 · v0.3.8 — 分析视图铺铜 / 分铜区可视化；画板约束只留开关、API 余额回到左侧栏压缩
 
 - **画板约束精简**：AI 副驾顶部 `#aiSideTools` 只保留「画板约束 · 是否启用这个技能：已启用 / 未启用」单行开关，删除 287 篇文档、API 120 类 / 枚举 / 接口等统计、四条规则详情与「用技能审查」入口（`static/app.js` 移除 `skillDocBlockHtml()` 改为 `skillConstraintHtml()`，`static/app.css` 重写 `.skill-constraint-row` / `.skill-toggle.inline`）。

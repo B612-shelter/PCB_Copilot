@@ -530,7 +530,7 @@ def _normalize_pour_geometry(raw: dict[str, Any], raw_pours: list[dict[str, Any]
 # ---------------------------------------------------------------------------
 # 焊盘形状
 # ---------------------------------------------------------------------------
-def _parse_pad_shape(shape: Any, pad_rotation: float) -> dict[str, Any]:
+def _parse_pad_shape(shape: Any, pad_rotation: float, has_hole: bool = False) -> dict[str, Any]:
     kind = "RECT"
     w, h = 12.0, 12.0
     rot_extra = 0.0
@@ -546,6 +546,10 @@ def _parse_pad_shape(shape: Any, pad_rotation: float) -> dict[str, Any]:
             kind = "ELLIPSE"
             if len(nums) >= 2:
                 w, h = float(nums[0]), float(nums[1])
+                # 嘉立创 V4.1.x 对通孔圆形 / 椭圆焊盘会把宽写成 mm、高写成 mil
+                # （例如 P1 的 ["ELLIPSE", 2, 78.7] 实为 2mm × 2mm），需还原到统一 mil 坐标。
+                if has_hole and 0 < w < 10 and h > 10 and w < h * 0.25:
+                    w *= 39.3700787
             elif len(nums) == 1:
                 w = h = float(nums[0])
         elif name in ("POLYGON", "POLY"):
@@ -609,11 +613,13 @@ def _clean_attrs(raw: dict[str, Any]) -> dict[str, Any]:
 
 def _guess_comp_kind(des: str, footprint: str, pads_count: int) -> str:
     fp = (footprint or "").lower()
-    if any(k in fp for k in ("hole", "安装孔")):
-        return "hole"
-    if any(k in fp for k in ("hdr", "header", "conn", "type-c", "usb", "dc-", "xt30", "xt60", "ph2", "socket", "端子", "排针")):
+    if any(k in fp for k in ("hdr", "header", "conn", "type-c", "usb", "dc-", "xt30", "xt60", "xt90", "ph2", "socket", "terminal", "端子", "排针", "接线", "wj500", "wj501")):
         return "connector"
-    if des.upper().startswith("LED"):
+    if re.match(r"^(P|J|CN|CON|USB)\d", (des or "").strip().upper()):
+        return "connector"
+    if any(k in fp for k in ("hole", "安装孔", "螺丝", "mounting", "standoff")):
+        return "hole"
+    if (des or "").strip().upper().startswith("LED"):
         return "led"
     if "qfp" in fp or "lqfp" in fp:
         return "qfp"
@@ -621,7 +627,7 @@ def _guess_comp_kind(des: str, footprint: str, pads_count: int) -> str:
         return "qfn"
     if any(k in fp for k in ("sop", "soic", "tssop", "ssop", "msop", "sot")):
         return "ic"
-    if des.upper().startswith(("U", "IC")):
+    if (des or "").strip().upper().startswith(("U", "IC")):
         return "ic"
     return "smd"
 
@@ -836,6 +842,23 @@ def normalize_jlc_raw(
             value = raw_name
         fp = str(c.get("footprint") or "").strip()
         des = str(c.get("designator") or "").strip()
+        # 嘉立创导线给出的真实封装包围盒（含丝印 / 焊盘），转换成板图屏幕坐标下的 body
+        body = None
+        raw_bbox = c.get("bbox")
+        if isinstance(raw_bbox, dict):
+            bx1, bx2 = raw_bbox.get("minX"), raw_bbox.get("maxX")
+            by1, by2 = raw_bbox.get("minY"), raw_bbox.get("maxY")
+            if all(_is_num(v) for v in (bx1, bx2, by1, by2)):
+                sx1, sx2 = tx(bx1), tx(bx2)
+                sy1, sy2 = ty(by2), ty(by1)
+                bw, bh = abs(sx2 - sx1), abs(sy2 - sy1)
+                if bw > 0.5 and bh > 0.5:
+                    body = {
+                        "cx": _r((sx1 + sx2) / 2.0),
+                        "cy": _r((sy1 + sy2) / 2.0),
+                        "w": _r(bw),
+                        "h": _r(bh),
+                    }
         components.append({
             "id": str(c.get("id") or ""),
             "designator": des or "(未标注)",
@@ -848,6 +871,7 @@ def normalize_jlc_raw(
             "rotation": _r((-float(_f(c.get("rotation"), 0.0))) % 360.0, 2),
             "kind": "smd",
             "pads": [],
+            **({"body": body} if body else {}),
             "manufacturer": str(c.get("manufacturer") or ""),
             "supplier": str(c.get("supplier") or ""),
             "supplier_id": str(c.get("supplierId") or ""),
@@ -863,7 +887,8 @@ def normalize_jlc_raw(
     for p in raw_pads:
         pid = str(p.get("id") or "")
         pad_rot = _f(p.get("rotation"), 0.0)
-        shape = _parse_pad_shape(p.get("shape"), pad_rot)
+        has_hole = bool(p.get("hole"))
+        shape = _parse_pad_shape(p.get("shape"), pad_rot, has_hole)
         hole = _parse_hole(p.get("hole"))
         pad = {
             "id": pid,
@@ -893,7 +918,7 @@ def normalize_jlc_raw(
     for c in components:
         c["pads"].sort(key=lambda pad: (len(pad["number"]), pad["number"]))
         c["kind"] = _guess_comp_kind(c["designator"], c["footprint"], len(c["pads"]))
-        if not c["pads"]:
+        if not c.get("body") and not c["pads"]:
             c["body"] = _fallback_body(c["footprint"])
 
     # 走线 / 过孔 / 铺铜

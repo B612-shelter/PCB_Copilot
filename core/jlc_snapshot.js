@@ -53,7 +53,14 @@ const fpName = (c) => {
   return c.footprint.title || c.footprint.name || c.footprint.displayName || c.footprint.uuid || '';
 };
 
-const outComponents = comps.map((c) => ({
+// 器件真实封装包围盒（含丝印 / 焊盘等），用于分析视图按真实外形绘制连接器、芯片等器件主体。
+// 嘉立创编辑器里的 bbox 已按当前旋转 / 所在层计算好，直接交给本地后端转换坐标。
+const compBboxes = await Promise.all((comps || []).map((c) => safe(
+  () => eda.pcb_Primitive.getPrimitivesBBox([c.primitiveId]),
+  null,
+)));
+
+const outComponents = comps.map((c, i) => ({
   id: c.primitiveId,
   layer: c.layer,
   x: c.x,
@@ -63,6 +70,7 @@ const outComponents = comps.map((c) => ({
   name: c.name || '',
   footprint: fpName(c),
   footprintUuid: (c.footprint && c.footprint.uuid) || c.footprintUuid || '',
+  bbox: compBboxes[i] || null,
   manufacturer: c.manufacturer || '',
   manufacturerId: c.manufacturerId || '',
   supplier: c.supplier || '',

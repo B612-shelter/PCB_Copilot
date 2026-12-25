@@ -41,6 +41,11 @@
     try { return new URL(u).host; } catch (e) { return u ? u.replace(/^https?:\/\//, '').split('/')[0] : '自定义'; }
   };
   const unique = (arr) => Array.from(new Set(arr.filter(Boolean)));
+  const COMP_KIND_LABELS = {
+    connector: '连接器 / 接头', hole: '安装孔', ic: '芯片', qfp: '芯片', qfn: '芯片',
+    led: 'LED', switch: '开关', crystal: '晶振', inductor: '电感',
+  };
+  const compKindLabel = (comp) => COMP_KIND_LABELS[comp?.kind] || '';
 
   // ---------- 网络配色 ----------
   const POWER_NET_COLORS = {
@@ -501,7 +506,12 @@
     // ---------- 几何 ----------
     compBBox(comp) {
       if (comp.body && comp.body.w > 0 && comp.body.h > 0) {
-        return { cx: comp.x, cy: comp.y, w: comp.body.w, h: comp.body.h };
+        return {
+          cx: Number.isFinite(comp.body.cx) ? comp.body.cx : comp.x,
+          cy: Number.isFinite(comp.body.cy) ? comp.body.cy : comp.y,
+          w: comp.body.w,
+          h: comp.body.h,
+        };
       }
       const pads = comp.pads || [];
       if (!pads.length) return { cx: comp.x || 0, cy: comp.y || 0, w: 80, h: 80 };
@@ -1247,9 +1257,30 @@
         ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke();
       };
       if (kind === 'connector') {
-        base('#13223b', 'rgba(98,127,171,0.6)', 1.2);
-        ctx.strokeStyle = 'rgba(140,170,215,0.22)'; ctx.lineWidth = 1;
-        ctx.beginPath(); ctx.moveTo(x + w * 0.12, y + h * 0.5); ctx.lineTo(x + w * 0.88, y + h * 0.5); ctx.stroke();
+        // 连接器 / 接线端子：按真实封装尺寸绘制外壳、内框与进线侧条纹，避免看起来像一排孤立排针
+        base('#13223b', 'rgba(120,160,220,0.7)', 1.3);
+        const inset = clamp(Math.min(w, h) * 0.11, 2.5, 10);
+        ctx.strokeStyle = 'rgba(140,178,235,0.32)'; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.roundRect(x + inset, y + inset, Math.max(w - inset * 2, 1), Math.max(h - inset * 2, 1), Math.max(rr - 2, 1)); ctx.stroke();
+        if (Math.min(w, h) >= 16) {
+          const vertical = h >= w;
+          const bar = Math.max(3.5, (vertical ? w : h) * 0.1);
+          ctx.fillStyle = 'rgba(255,176,88,0.15)';
+          if (vertical) ctx.fillRect(x + inset * 0.62, y + inset, bar, Math.max(h - inset * 2, 1));
+          else ctx.fillRect(x + inset, y + inset * 0.62, Math.max(w - inset * 2, 1), bar);
+          ctx.strokeStyle = 'rgba(255,180,95,0.34)'; ctx.lineWidth = 1;
+          ctx.beginPath();
+          for (let k = 1; k < 4; k++) {
+            if (vertical) {
+              const yy = y + inset + (h - inset * 2) * k / 4;
+              ctx.moveTo(x + inset * 0.62, yy); ctx.lineTo(x + inset * 0.62 + bar, yy);
+            } else {
+              const xx = x + inset + (w - inset * 2) * k / 4;
+              ctx.moveTo(xx, y + inset * 0.62); ctx.lineTo(xx, y + inset * 0.62 + bar);
+            }
+          }
+          ctx.stroke();
+        }
       } else if (kind === 'inductor') {
         base('#0f1b30', 'rgba(160,184,214,0.34)');
         ctx.save();
@@ -2001,7 +2032,7 @@
       <div class="insp-badge">${esc(sel.designator || '?')}</div>
       <div class="insp-main">
         <div class="insp-title"><span class="insp-value" title="${esc(sel.value || sel.name || '')}">${esc(sel.value || sel.name || '—')}</span><span class="insp-fp">${esc(sel.footprint || '—')}</span></div>
-        <div class="insp-sub"><span>${layerText}</span><span class="dotsep">·</span><span>${pads.length} 焊盘</span><span class="dotsep">·</span><span>(${milToMm(sel.x)}, ${milToMm(sel.y)}) mm</span><span class="dotsep">·</span><span>旋转 ${Math.round(Number(sel.rotation) || 0)}°</span></div>
+        <div class="insp-sub"><span>${layerText}</span><span class="dotsep">·</span>${compKindLabel(sel) ? `<span>${esc(compKindLabel(sel))}</span><span class="dotsep">·</span>` : ''}<span>${pads.length} 焊盘</span><span class="dotsep">·</span><span>(${milToMm(sel.x)}, ${milToMm(sel.y)}) mm</span><span class="dotsep">·</span><span>旋转 ${Math.round(Number(sel.rotation) || 0)}°</span></div>
       </div>
       <div class="insp-nets">${nets.length ? `<span class="insp-net-label">网络</span>${netChips}` : '<span class="insp-net-label">未分配网络</span>'}</div>
       <div class="insp-actions">
@@ -2134,7 +2165,7 @@
     if (hover.kind === 'comp') {
       const c = hover.comp;
       const nets = unique((c.pads || []).map((p) => p.net));
-      html = `<div class="tt-title">${esc(c.designator)} <span style="font-weight:500;color:#cfdcef">${esc(c.value || c.name || '')}</span></div><div class="tt-sub">${esc(c.footprint || '—')} · ${(c.pads || []).length} 焊盘${nets.length ? ' · ' + esc(nets.slice(0, 3).join(' / ')) : ''}</div>`;
+      html = `<div class="tt-title">${esc(c.designator)} <span style="font-weight:500;color:#cfdcef">${esc(c.value || c.name || '')}</span></div><div class="tt-sub">${esc(c.footprint || '—')}${compKindLabel(c) ? ' · ' + esc(compKindLabel(c)) : ''} · ${(c.pads || []).length} 焊盘${nets.length ? ' · ' + esc(nets.slice(0, 3).join(' / ')) : ''}</div>`;
     } else if (hover.kind === 'marker') {
       const vio = hover.marker.v;
       html = `<div class="tt-title" style="color:#ffb3ba">${esc(vio.type_label || vio.type || 'DRC 违规')}${vio.designator ? ' · ' + esc(vio.designator) : ''}</div><div class="tt-sub">${esc((vio.explanation || '点击定位到板图').slice(0, 70))}</div>`;
@@ -3402,7 +3433,8 @@
       showStageLoading(false);
       S.board.snapshot = res.board.snapshot;
       S.board.state = { ...S.board.state, ...res.board.state };
-      if (S.board.snapshot?.source !== 'demo' && S.board.snapshot?.capture_url) S.ui.viewMode = 'capture';
+      // 同步完成后默认回到分析视图，便于直接查看铺铜 / 器件 / 网络；嘉立创原图仍可手动切换
+      S.ui.viewMode = 'analysis';
       if (res.jlc) S.jlc = { ...S.jlc, ...res.jlc };
       S.ui.netQuery = '';
       afterSnapshotChange({ fit: true });
@@ -5809,7 +5841,8 @@
       if (aiBoxEl) aiBoxEl.innerHTML = '<div id="chatWelcome"></div><div id="chatList"></div>';
       S.viewer.state = S.board.state;
       S.viewer.setSnapshot(S.board.snapshot, { fit: false });
-      if (S.board.snapshot?.source !== 'demo' && S.board.snapshot?.capture_url) S.ui.viewMode = 'capture';
+      // 默认显示分析视图；同步板图与首次载入都优先展示矢量板图
+      S.ui.viewMode = 'analysis';
       renderWelcome();
       renderAllViews();
       updateTopbar();

@@ -709,8 +709,8 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .suggest-btn b .ic { width: 12px; height: 12px; color: var(--copper-2); }
 .suggest-btn span { font-size: 10.5px; color: #7e90ac; }
 
-/* 输入区（位于对话记录上方） */
-.ai-composer { flex-shrink: 0; padding: 9px 11px 8px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: linear-gradient(180deg, rgba(10, 17, 31, 0.82), rgba(10, 17, 31, 0.58)); }
+/* 输入区（固定在对话记录下方） */
+.ai-composer { flex-shrink: 0; padding: 9px 11px 8px; border-top: 1px solid var(--line); background: linear-gradient(180deg, rgba(10, 17, 31, 0.82), rgba(10, 17, 31, 0.58)); box-shadow: 0 -10px 22px rgba(4, 9, 18, 0.26); }
 .quick-prompts { display: flex; flex-wrap: nowrap; gap: 5px; margin-bottom: 7px; overflow-x: auto; scrollbar-width: none; }
 .quick-prompts::-webkit-scrollbar { display: none; }
 .quick-chip { display: inline-flex; align-items: center; gap: 4px; height: 25px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--line); background: rgba(17, 27, 46, 0.76); color: #b4c3da; font-size: 11px; transition: all 0.14s; white-space: nowrap; flex-shrink: 0; }
