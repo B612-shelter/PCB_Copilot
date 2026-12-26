@@ -2480,7 +2480,7 @@
           <div class="session-title">${esc(s.title || '未命名会话')}</div>
           <div class="session-sub">${esc(String(s.session_id || '').slice(0, 8))} · ${s.headless ? 'headless' : '窗口'}${s.path ? ' · ' + esc(s.path) : ''}</div>
         </div>
-        ${isAtt ? `<span class="badge teal">已连接</span>` : `<button class="btn primary sm" type="button" data-action="connect-session" data-session="${esc(s.session_id)}">${icon('plug')}连接</button>`}
+        ${isAtt ? `<span class="badge green">已连接</span>` : `<span class="badge gray">运行中</span>`}
       </div>`;
     }).join('') : `<div class="notice">${icon('info')}<span>当前没有运行中的嘉立创 EDA 会话。点「启动嘉立创 EDA」打开编辑器工程，再点「连接嘉立创」；也可以直接从本地工程列表选择文件打开。</span></div>`;
 
@@ -2540,9 +2540,9 @@
 
             <div class="cc-actions">
               <button class="btn primary" type="button" data-action="jlc-launch" ${S.ui.launching ? 'disabled' : ''}>${icon('play')}${S.ui.launching ? '启动中…' : '启动嘉立创 EDA'}</button>
-              ${mcpRunning
-                ? `<button class="btn ghost" type="button" data-action="mcp-stop" ${S.ui.mcpBusy ? 'disabled' : ''}>${icon('stop')}${S.ui.mcpBusy ? '断开中…' : '断开连接'}</button>`
-                : `<button class="btn primary" type="button" data-action="mcp-start" ${(S.ui.mcpBusy || !installed) ? 'disabled' : ''}>${icon('cpu')}${S.ui.mcpBusy ? '连接中…' : '连接嘉立创'}</button>`}
+              ${connected
+                ? `<button class="btn connected" type="button" data-action="mcp-stop" title="嘉立创已连接，点击断开连接" ${S.ui.mcpBusy ? 'disabled' : ''}>${icon('check')}${S.ui.mcpBusy ? '断开中…' : '已连接'}</button>`
+                : `<button class="btn primary" type="button" data-action="mcp-start" title="连接嘉立创 EDA 并挂接运行中的会话" ${(S.ui.mcpBusy || !installed) ? 'disabled' : ''}>${icon('plug')}${S.ui.mcpBusy ? '连接中…' : '连接嘉立创'}</button>`}
               <button class="btn ghost" type="button" data-action="open-settings-jlc">${icon('settings')}写入开关</button>
             </div>
             ${jlc.error ? `<div class="notice warn" style="margin-top:10px">${icon('alert')}<span>嘉立创 CLI 返回：${esc(jlc.error)}</span></div>` : ''}
@@ -2550,12 +2550,12 @@
             ${mcp.last_error ? `<div class="notice warn" style="margin-top:10px">${icon('alert')}<span>${esc(mcp.last_error)}</span></div>` : ''}
 
             <div class="cc-section-label">MCP 工具 <span>${mcpRunning ? `${esc(mcp.protocol || 'JSON-RPC 2.0')} · ${esc((mcp.server && mcp.server.name) || 'lceda-pro')} ${esc((mcp.server && mcp.server.version) || '')}` : 'JSON-RPC 2.0 · Streamable HTTP'}</span></div>
-            <div class="channel-tools">${mcpToolsHtml || `<span class="hint">${mcpRunning ? '已连接嘉立创，等待返回工具清单。' : '尚未连接；首次调用 AI 工具时会自动连接，也可以点上方「连接嘉立创」。'}</span>`}</div>
+            <div class="channel-tools">${mcpToolsHtml || `<span class="hint">${mcpRunning ? 'MCP 已启动，等待返回工具清单。' : 'MCP 尚未启动；首次调用 AI 工具时会自动启动，也可以点上方「连接嘉立创」。'}</span>`}</div>
           </div>
 
           <!-- 右栏：会话、本地工程与原图 -->
           <div class="jlc-col">
-            <div class="cc-section-label">运行中的会话 <span>${sess.length} 个</span></div>
+            <div class="cc-section-label">运行中的会话 <span>${sess.length} 个 · 由上方「连接嘉立创」统一连接</span></div>
             <div class="session-list">${sessionRows}</div>
 
             <div class="cc-section-label">本地工程 <button class="card-link" type="button" data-action="open-projects" style="padding:0">查看全部 ${icon('arrow-right')}</button></div>
@@ -2624,7 +2624,7 @@
 
       <div class="connect-steps">
         <div class="cstep"><div class="cstep-num">01</div><div><div class="cstep-title">打开嘉立创工程</div><div class="cstep-desc">启动嘉立创 EDA 专业版并打开一个 .eprj3 工程，或直接点「打开本地工程…」选择工程文件；没有现成工程也可以“打开示例工程”体验完整流程。</div></div></div>
-        <div class="cstep"><div class="cstep-num">02</div><div><div class="cstep-title">连接嘉立创并同步板图</div><div class="cstep-desc">在连接中心点「连接嘉立创」或连接运行中的会话；到板图工作区点「同步板图」，工作台通过官方 CLI 读取器件、焊盘、网络、走线与 DRC，同时截取一张嘉立创原图用于对照。</div></div></div>
+        <div class="cstep"><div class="cstep-num">02</div><div><div class="cstep-title">连接嘉立创并同步板图</div><div class="cstep-desc">在连接中心点「连接嘉立创」统一挂接运行中的会话；到板图工作区点「同步板图」，工作台通过官方 CLI 读取器件、焊盘、网络、走线与 DRC，同时截取一张嘉立创原图用于对照。</div></div></div>
         <div class="cstep"><div class="cstep-num">03</div><div><div class="cstep-title">与 AI 副驾协作</div><div class="cstep-desc">在板图右侧提问，AI 会自动选中器件、高亮网络、运行 DRC，并给出可执行的审查与改进建议。</div></div></div>
       </div>
     </div>`;
@@ -3255,20 +3255,73 @@
   // ========================================================================
   // 板图交互动作
   // ========================================================================
-  async function toggleMcp(start) {
+  async function connectJlc() {
     if (S.ui.mcpBusy) return;
     S.ui.mcpBusy = true;
     if (S.view === 'connect') renderConnect();
     try {
-      const res = await apiPost(start ? '/api/mcp/start' : '/api/mcp/stop', {});
+      const res = await apiPost('/api/mcp/start', {});
       if (res.mcp) S.jlc = { ...S.jlc, mcp: res.mcp };
-      if (res.ok) toast(start ? '已连接嘉立创' : '已断开嘉立创连接', 'success', 2800);
-      else toast((res.error && res.error.message) || '连接嘉立创失败', 'error', 6000);
+      if (!res.ok) throw new Error((res.error && res.error.message) || '连接嘉立创失败');
+      // 统一连接：启动 MCP 后自动挂接一个运行中的嘉立创会话（优先窗口会话）
+      try {
+        const st = await apiGet('/api/jlc/status');
+        if (st && st.ok !== false) {
+          const { ok, ...rest } = st;
+          S.jlc = { ...S.jlc, ...rest };
+        }
+      } catch (e) { /* 状态刷新失败时仍继续尝试挂接已知会话 */ }
+      if (!S.jlc.attached_session && (S.jlc.sessions || []).length) {
+        const list = S.jlc.sessions || [];
+        const target = list.find((s) => !s.headless) || list[0];
+        try {
+          const att = await apiPost('/api/jlc/attach', { session_id: target.session_id });
+          if (att && att.ok && att.jlc) S.jlc = { ...S.jlc, ...att.jlc };
+        } catch (e) { /* 挂接失败时下方统一提示 */ }
+      }
+      updateTopbar();
+      if (S.jlc.connected) {
+        toast('已连接嘉立创，请到板图工作区点击「同步板图」更新板图。', 'success', 4200);
+      } else {
+        toast('已启动嘉立创连接，但还没有运行中的嘉立创会话；请点「启动嘉立创 EDA」或打开工程后再点「连接嘉立创」。', 'warn', 5200);
+      }
     } catch (err) {
       toast('连接嘉立创失败：' + ((err.payload && err.payload.error && err.payload.error.message) || err.message || String(err)), 'error', 6000);
     } finally {
       S.ui.mcpBusy = false;
       if (S.view === 'connect') renderConnect();
+      renderOverview();
+      refreshJlc().catch(() => {});
+    }
+  }
+
+  async function disconnectJlc() {
+    if (S.ui.mcpBusy) return;
+    S.ui.mcpBusy = true;
+    if (S.view === 'connect') renderConnect();
+    const errors = [];
+    try {
+      const res = await apiPost('/api/mcp/stop', {});
+      if (res.mcp) S.jlc = { ...S.jlc, mcp: res.mcp };
+      if (!res.ok) errors.push((res.error && res.error.message) || '停止 MCP 连接失败');
+    } catch (err) {
+      errors.push((err.payload && err.payload.error && err.payload.error.message) || err.message || String(err));
+    }
+    try {
+      const res = await apiPost('/api/jlc/disconnect', {});
+      if (res && res.jlc) S.jlc = { ...S.jlc, ...res.jlc };
+      else S.jlc = { ...S.jlc, connected: false, attached_session: null };
+    } catch (err) {
+      errors.push((err.payload && err.payload.error && err.payload.error.message) || err.message || String(err));
+    }
+    try {
+      if (errors.length) toast('断开嘉立创连接失败：' + errors.join('；'), 'error', 5600);
+      else toast('已断开嘉立创连接', 'success', 2800);
+    } finally {
+      S.ui.mcpBusy = false;
+      updateTopbar();
+      if (S.view === 'connect') renderConnect();
+      renderOverview();
       refreshJlc().catch(() => {});
     }
   }
@@ -3422,7 +3475,7 @@
       }
     }
     if (!S.jlc.attached_session) {
-      toast('还没有连接嘉立创 EDA 会话：请先在连接中心打开工程，或连接一个运行中的会话。', 'warn', 4600);
+      toast('还没有连接嘉立创 EDA 会话：请先在连接中心点「连接嘉立创」，或打开工程。', 'warn', 4600);
       if (from !== 'connect') setView('connect');
       return false;
     }
@@ -3458,22 +3511,7 @@
     }
   }
 
-  async function attachSession(sessionId, el) {
-    if (!sessionId || S.ui.syncing) return;
-    if (el) { el.classList.add('loading'); el.disabled = true; }
-    try {
-      const att = await apiPost('/api/jlc/attach', { session_id: sessionId });
-      if (!att.ok) throw new Error(att.error?.message || '连接会话失败');
-      S.jlc = { ...S.jlc, ...att.jlc };
-      updateTopbar();
-      if (S.view === 'connect') renderConnect();
-      toast('已连接嘉立创会话，请到板图工作区点击「同步板图」更新板图。', 'success', 4200);
-    } catch (err) {
-      toast('连接会话失败：' + (err.message || String(err)), 'error', 4800);
-      if (S.view === 'connect') renderConnect();
-    }
-  }
-
+  
   async function launchJlc(el) {
     if (S.ui.launching) return;
     S.ui.launching = true;
@@ -3596,7 +3634,7 @@
       return;
     }
     if (!S.jlc.connected) {
-      toast('尚未连接嘉立创 EDA，无法运行实时 DRC。请先在连接中心连接会话。', 'warn', 4200);
+      toast('尚未连接嘉立创 EDA，无法运行实时 DRC。请先在连接中心点「连接嘉立创」。', 'warn', 4200);
       return;
     }
     S.ui.runningDrc = true;
@@ -5448,13 +5486,12 @@
       case 'export-bom': exportBom(); break;
       case 'load-demo': loadDemo(); break;
       case 'jlc-launch': launchJlc(el); break;
-      case 'connect-session': attachSession(el.dataset.session, el); break;
       case 'open-project': openProjectByIndex(Number(el.dataset.index)); break;
       case 'capture-now': captureNow(); break;
       case 'test-ai-current': testCurrentAi(); break;
       case 'open-settings-jlc': openSettings('jlc'); break;
-      case 'mcp-start': toggleMcp(true); break;
-      case 'mcp-stop': toggleMcp(false); break;
+      case 'mcp-start': connectJlc(); break;
+      case 'mcp-stop': disconnectJlc(); break;
       case 'skill-toggle': toggleSkill(!(S.jlc?.easyeda_skill?.enabled !== false)); break;
       case 'skill-review': {
         const sk = S.jlc?.easyeda_skill || {};
