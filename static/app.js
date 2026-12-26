@@ -1532,24 +1532,29 @@
     updateTopbar();
   }
 
+  function applyBoardPayload(payload, { fit = false } = {}) {
+    if (!payload || !payload.snapshot) return;
+    S.board.snapshot = payload.snapshot;
+    ensureNetColors(S.board.snapshot);
+    S.board.state = { ...S.board.state, ...(payload.state || {}) };
+    S.board.focusAppliedTs = payload.state?.focus?.ts || 0;
+    S.ui.selectedViolationId = null;
+    if (S.viewer) {
+      S.viewer.state = S.board.state;
+      S.viewer.setSnapshot(S.board.snapshot, { fit });
+    }
+    renderAllViews();
+    renderBoardSide();
+    renderAiChrome();
+    updateCanvasChrome();
+    updateTopbar();
+  }
+
   async function refreshBoardFromServer({ fit = false } = {}) {
     try {
       const data = await apiGet('/api/board');
       if (!data || !data.ok) return;
-      S.board.snapshot = data.snapshot;
-      ensureNetColors(S.board.snapshot);
-      S.board.state = { ...S.board.state, ...data.state };
-      S.board.focusAppliedTs = data.state?.focus?.ts || 0;
-      S.ui.selectedViolationId = null;
-      if (S.viewer) {
-        S.viewer.state = S.board.state;
-        S.viewer.setSnapshot(S.board.snapshot, { fit });
-      }
-      renderAllViews();
-      renderBoardSide();
-      renderAiChrome();
-      updateCanvasChrome();
-      updateTopbar();
+      applyBoardPayload(data, { fit });
     } catch (e) { /* 静默失败：下一轮轮询/刷新会拿到最新数据 */ }
   }
 
@@ -3555,13 +3560,16 @@ function constraintState() {
         try {
           const att = await apiPost('/api/jlc/attach', { session_id: target.session_id });
           if (att && att.ok && att.jlc) S.jlc = { ...S.jlc, ...att.jlc };
+          if (att && att.board) applyBoardPayload(att.board, { fit: false });
         } catch (e) {
           if (!cliError) cliError = (e.payload && e.payload.error && e.payload.error.message) || e.message || '';
         }
       }
       updateTopbar();
-      if (S.jlc.connected) {
-        toast('已连接嘉立创，请到板图工作区点击「同步板图」更新板图。', 'success', 4200);
+      if (S.jlc.connected && S.jlc.sync_error) {
+        toast('已连接嘉立创，但自动同步板图失败：' + S.jlc.sync_error + '。请到板图工作区点「同步板图」重试。', 'warn', 6400);
+      } else if (S.jlc.connected) {
+        toast('已连接嘉立创，并已同步最新板图。', 'success', 4200);
       } else if (cliError) {
         toast('连接嘉立创失败：' + cliError + '，请稍后重试。', 'error', 6200);
       } else {
@@ -3752,7 +3760,7 @@ function constraintState() {
       if (alive.length) {
         const target = alive.find((s) => !s.headless) || alive[0];
         try {
-          const att = await apiPost('/api/jlc/attach', { session_id: target.session_id });
+          const att = await apiPost('/api/jlc/attach', { session_id: target.session_id, sync: false });
           if (att && att.ok) S.jlc = { ...S.jlc, ...att.jlc };
         } catch (e) { /* ignore */ }
       }

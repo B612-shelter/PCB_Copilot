@@ -224,12 +224,32 @@ class AppContext:
         self.snapshot = loaded
         self.state.update({"selected_component": None, "highlighted_net": None, "focus": None})
 
+    @staticmethod
+    def _session_title_key(session: dict[str, Any] | None) -> str:
+        raw = str((session or {}).get("title") or "").strip()
+        if not raw:
+            return ""
+        return raw.split("|", 1)[0].strip().casefold()
+
+    def _snapshot_matches_session(self, snap: dict[str, Any] | None, session: dict[str, Any] | None) -> bool:
+        """判断缓存板图是否就是当前嘉立创会话里的工程（本地工程比对路径，云端工程退化比对标题）。"""
+        snap = snap or {}
+        session = session or {}
+        if snap.get("source") != "jlc" or not session:
+            return False
+        sp = str(snap.get("project_path") or "").strip()
+        ap = str(session.get("path") or "").strip()
+        if sp and ap:
+            return _same_path(sp, ap)
+        st = str(snap.get("title") or "").strip().casefold()
+        ss = self._session_title_key(session)
+        if st and ss:
+            return st == ss or st.startswith(ss) or ss.startswith(st)
+        return False
+
     def _auto_attach(self) -> None:
-        """如果上次缓存的工程正好对应一个仍在运行的嘉立创 EDA 会话，自动重新挂接。"""
+        """如果上次缓存的工程正好对应一个仍在运行的嘉立创 EDA 会话，自动重新挂接并同步最新板图。"""
         if not self.snapshot or self.snapshot.get("source") != "jlc":
-            return
-        proj_path = str(self.snapshot.get("project_path") or "")
-        if not proj_path:
             return
         try:
             sessions = self.bridge.session_list()
@@ -237,12 +257,16 @@ class AppContext:
             return
         target = None
         for s in sessions:
-            if s.get("status") == "alive" and s.get("path") and os.path.normcase(os.path.abspath(s["path"])) == os.path.normcase(os.path.abspath(proj_path)):
+            if s.get("status") == "alive" and self._snapshot_matches_session(self.snapshot, s):
                 target = s
                 break
         if target:
             self.attached_session = target
-            self.state["stale"] = False
+            try:
+                # 缓存快照只用于启动时先展示；一旦对上仍在运行的会话，立即同步最新板图，避免带着“缓存态”去改板
+                self.sync_board()
+            except Exception:
+                pass
 
     def _alive_sessions(self) -> tuple[list[dict[str, Any]], str | None, str | None]:
         exe = self.bridge.resolve_exe()
@@ -281,6 +305,7 @@ class AppContext:
                 "sessions": alive,
                 "attached_session": attached,
                 "connected": bool(attached),
+                "sync_error": "",
                 "attached_matches_board": bool(
                     attached
                     and snap.get("source") == "jlc"
@@ -436,7 +461,7 @@ class AppContext:
                 pass
             return self.board_payload()
 
-    def attach_session(self, session_id: str) -> dict[str, Any]:
+    def attach_session(self, session_id: str, sync: bool = True) -> tuple[dict[str, Any], dict[str, Any] | None]:
         sid = (session_id or "").strip()
         if not sid:
             raise JlcError("缺少会话 ID", "BAD_REQUEST")
@@ -448,7 +473,20 @@ class AppContext:
             raise JlcError("找不到仍在运行的嘉立创 EDA 会话，请刷新会话列表后重试。", "NO_SESSION")
         with self.lock:
             self.attached_session = target
-        return self.jlc_status()
+            need_sync = bool(sync)
+        board_payload: dict[str, Any] | None = None
+        sync_error = ""
+        if need_sync:
+            try:
+                # 连接成功后总是自动同步一次最新板图：既清掉启动时的“缓存态”，
+                # 也保证断开期间在嘉立创里改过的内容不会让 AI 基于旧快照判断。
+                board_payload = self.sync_board()
+            except JlcError as ex:
+                sync_error = ex.message
+        status = self.jlc_status()
+        if sync_error:
+            status["sync_error"] = sync_error
+        return status, board_payload
 
     def disconnect_session(self) -> dict[str, Any]:
         with self.lock:
@@ -2671,8 +2709,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, **res})
                 return
             if path == "/api/jlc/attach":
-                status = self.ctx.attach_session(str(body.get("session_id") or ""))
-                self._json({"ok": True, "jlc": status})
+                sync_flag = body.get("sync", True) is not False
+                status, board_payload = self.ctx.attach_session(str(body.get("session_id") or ""), sync=sync_flag)
+                res = {"ok": True, "jlc": status}
+                if board_payload:
+                    res["board"] = board_payload
+                self._json(res)
                 return
             if path == "/api/jlc/disconnect":
                 status = self.ctx.disconnect_session()

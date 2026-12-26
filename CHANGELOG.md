@@ -4,6 +4,13 @@
 > 仓库：https://github.com/B612-shelter/PCB_Copilot
 > 本文件按版本持续记录迭代内容，配合 GitHub 提交历史作为连续开发记录。
 
+## 2026-12-26 · v0.3.17 — 修复连接后仍提示“板图快照已过期（缓存态）”导致 AI 无法提议改板
+
+- **根因（`core/server.py`）**：服务重启时 `_load_initial_board()` 从 `board_cache.json` 加载上次快照并标记 `state.stale=true`；「考核2」是云端 / 团队工程，快照与 CLI 会话的 `path` 都为空，旧 `_auto_attach()` 只按 `project_path` 匹配并直接 return，导致重启后不会自动连接；手动调 `/api/jlc/attach` 时 `attach_session()` 只设置 `attached_session` 而不同步板图，于是出现“已连接 + stale=true（缓存态）”；运行实时 DRC 只更新 `snapshot.drc`，不会刷新器件/走线/铺铜几何也不清 `stale`；AI 调 `propose_primitive_change` 时被 `_write_block_reason()` 返回“板图快照已过期（缓存态），请先同步最新板图后再修改。”反复重试仍然失败。
+- **自动挂接与同步（`core/server.py`）**：新增 `_session_title_key()`（取会话标题 `|` 前的主标题）与 `_snapshot_matches_session()`（本地工程比 `project_path`，云端工程退化比标题前缀）；`_auto_attach()` 匹配到运行中的会话后设置为 `attached_session` 并调用 `sync_board()`，启动即自动同步最新板图并清除 `stale`，失败时保持原状态不崩溃。
+- **连接时自动刷新板图（`core/server.py` / `static/app.js`）**：`attach_session(session_id, sync=True)` 默认在挂接后自动 `sync_board()`，并在 `jlc_status()` 返回 `sync_error`（默认空串，供前端区分连接成功但自动同步失败）；`/api/jlc/attach` 当发生同步时附带 `board` 负载。`static/app.js` 抽出 `applyBoardPayload()` 统一应用快照与状态；`connectJlc()` 挂接后立即应用返回的 `board` 并提示“已连接嘉立创，并已同步最新板图”，若 `sync_error` 非空则提示手动点「同步板图」；`syncBoard()` 自动挂接路径传 `sync:false` 避免重复同步。
+- **实测**：v0.3.17 重启后 1.5 秒 `/api/health` 通过，`/api/bootstrap` 显示自动挂接「考核2」、`stale=false`、`connected=true`、`synced_at=2026-12-26T14:09:10+08:00`、41 器件 / 456 走线 / 3 铺铜；`/api/jlc/disconnect` 断开后 `/api/jlc/attach`（默认 sync）6.49 秒返回 `ok=true`、`connected=true`、`sync_error=""`、`has_board=true`、`board.state.stale=false`、`board.snapshot.synced_at=14:09:25`；`/api/jlc/attach` 传 `sync:false` 5.33 秒返回 `ok=true`、`connected=true`、`has_board=false`。`APP_VERSION` 升至 `0.3.17`，`README.md`、`CHANGELOG.md` 同步更新并推送 GitHub。
+
 ## 2026-12-26 · v0.3.16 — 修复已打开嘉立创仍提示“没有运行中的会话”/状态轮询误判断开
 
 - **根因（`core/jlc.py` / `core/server.py`）**：嘉立创 CLI 的 Electron 壳有时已经完整输出 JSON 却迟迟不退出，旧 `_run()` 仍等 `proc.poll()` / `proc.wait()` 到 10 秒超时并丢弃已收到的输出，导致 `session list` 报超时、`/api/jlc/status` 返回 `sessions=[]`；连接页每 15 秒的状态轮询与点击「连接嘉立创」还会并发启动多个 `lceda-pro` 命令行实例；`jlc_status()` 又会在 CLI 临时失败时把 `attached_session` 清空，于是刚连上的会话被误判断开，再点「连接嘉立创」就提示没有运行中的会话。
