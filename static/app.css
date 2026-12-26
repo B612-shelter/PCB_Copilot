@@ -515,22 +515,28 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 
 /* 分析视图 · 铺铜图例 */
 .pour-legend {
-  position: absolute; left: 12px; bottom: 44px; z-index: 5; pointer-events: none;
-  width: min(272px, calc(100% - 24px)); max-height: 176px; overflow: hidden;
+  position: absolute; left: 12px; bottom: 44px; z-index: 5; pointer-events: auto;
+  width: min(304px, calc(100% - 24px)); max-height: 246px; overflow-y: auto;
   padding: 8px 9px 7px; border-radius: 11px;
-  border: 1px solid rgba(148, 163, 184, 0.22); background: rgba(7, 13, 24, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.22); background: rgba(7, 13, 24, 0.9);
   backdrop-filter: blur(9px); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+  scrollbar-width: thin; scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
 }
 .pour-legend.hidden { display: none; }
 .canvas-wrap.capture-mode .pour-legend { display: none; }
 .pour-legend-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 5px; font-size: 10.5px; color: #d7e4f7; font-weight: 650; white-space: nowrap; }
 .pour-legend-tip { font-weight: 400; font-size: 9.5px; color: #7e92b0; overflow: hidden; text-overflow: ellipsis; }
-.pour-legend-item { display: flex; align-items: center; gap: 6px; height: 20px; font-size: 10.5px; color: #b8c8de; }
+.pour-legend-item { display: flex; align-items: center; gap: 6px; width: 100%; height: 22px; padding: 0 4px; border: 1px solid transparent; border-radius: 6px; background: transparent; cursor: pointer; text-align: left; font-size: 10.5px; color: #b8c8de; transition: background 0.14s, border-color 0.14s, opacity 0.14s; }
+.pour-legend-item:hover { background: rgba(148, 163, 184, 0.1); border-color: rgba(148, 163, 184, 0.16); }
 .pour-legend-item b { font-weight: 600; color: #e8f1ff; white-space: nowrap; }
 .pour-dot { width: 9px; height: 9px; border-radius: 2.5px; flex-shrink: 0; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.16) inset; }
 .pour-net { font: 500 9.5px var(--mono); color: #a4b9d6; background: rgba(148, 163, 184, 0.11); padding: 0 4px; border-radius: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 72px; }
 .pour-area { margin-left: auto; font: 500 9.5px var(--mono); color: #8ea4c4; white-space: nowrap; }
-.pour-legend-item.off { opacity: 0.45; }
+.pour-eye { width: 15px; height: 15px; display: grid; place-items: center; color: #7384a0; flex-shrink: 0; }
+.pour-eye .ic { width: 13px; height: 13px; }
+.pour-legend-item:not(.off) .pour-eye { color: #ffc27d; }
+.pour-legend-item.off { opacity: 0.5; }
+.pour-legend-item.off b { text-decoration: line-through; text-decoration-color: rgba(255, 255, 255, 0.25); }
 .pour-legend-empty { font-size: 10.3px; line-height: 1.55; color: #d7b27f; }
 .pour-legend-foot { margin-top: 4px; padding-top: 4px; border-top: 1px dashed rgba(148, 163, 184, 0.14); font-size: 9.3px; line-height: 1.45; color: #8195b3; }
 
@@ -835,7 +841,7 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 /* ==========================================================================
    连接中心
    ========================================================================== */
-.connect-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; margin-bottom: 16px; }
+.connect-grid { display: grid; grid-template-columns: 1fr; gap: 16px; align-items: start; margin-bottom: 16px; }
 .connect-card { padding: 21px 22px 20px; }
 .cc-head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 15px; }
 .cc-ico { width: 43px; height: 43px; border-radius: 13px; display: grid; place-items: center; flex-shrink: 0; border: 1px solid var(--line); }
@@ -1402,3 +1408,26 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .inv-ledger-table td:nth-child(6) { min-width: 156px; }
 .inv-ledger-table td:nth-child(7) { min-width: 150px; white-space: nowrap; }
 .inv-last-cell { font-size: 11.5px; color: #cbd7ea; white-space: nowrap; }
+
+/* ==========================================================================
+   v0.3.13 · 设置页（画板约束内容编辑 + AI 辅助修改）
+   ========================================================================== */
+.settings-card { padding: 22px 24px 20px; max-width: 1180px; }
+.settings-card .cc-head { margin-bottom: 14px; }
+.settings-card .cc-desc .mono { color: #c7d7ef; font-size: 11px; }
+.settings-editor-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 4px 0 7px; font-size: 11.5px; color: #c2d0e5; font-weight: 650; }
+.settings-editor-head > span:last-child { display: inline-flex; align-items: center; gap: 8px; font-weight: 400; color: var(--faint); font-size: 10.8px; }
+.constraint-dirty { color: #ffbf78; font-weight: 600; padding: 1px 6px; border-radius: 5px; background: rgba(255, 159, 67, 0.12); border: 1px solid rgba(255, 159, 67, 0.24); }
+.settings-textarea { display: block; width: 100%; min-height: 330px; resize: vertical; padding: 13px 15px; border-radius: 12px; border: 1px solid rgba(148, 163, 184, 0.18); background: #070e1c; color: #dce7f7; font: 500 12.2px/1.78 var(--sans); letter-spacing: 0.1px; outline: none; transition: border-color 0.15s, box-shadow 0.15s; }
+.settings-textarea:focus { border-color: rgba(255, 159, 67, 0.48); box-shadow: 0 0 0 3px rgba(255, 159, 67, 0.08); }
+.settings-textarea:disabled { opacity: 0.62; cursor: default; }
+.settings-textarea.sm { min-height: 92px; font-size: 12px; }
+.settings-actions { margin-top: 11px; align-items: center; flex-wrap: wrap; }
+.settings-card .cc-section-label { margin-top: 20px; }
+.settings-card .cc-section-label > span { font-weight: 400; color: var(--faint); font-size: 10.6px; }
+.settings-ai-note { font-size: 11px; line-height: 1.6; color: var(--faint); flex: 1 1 320px; min-width: 0; }
+.settings-card .notice { margin-top: 10px; }
+
+.settings-actions .btn { flex: 0 0 auto; min-width: 118px; justify-content: center; }
+.settings-actions .btn.primary { flex: 0 0 auto; min-width: 156px; }
+.settings-actions .settings-ai-note { margin-left: 4px; }

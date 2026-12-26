@@ -4,6 +4,15 @@
 > 仓库：https://github.com/B612-shelter/PCB_Copilot
 > 本文件按版本持续记录迭代内容，配合 GitHub 提交历史作为连续开发记录。
 
+## 2026-12-26 · v0.3.13 — 连接页竖排整理、分析视图铜区逐块小眼睛与「设置」画板约束编辑（含 AI 辅助修改）
+
+- **连接页（`static/app.js` / `static/app.css`）**：删除「运行中的会话」整块列表（`sessionRows`、`.session-list`）和状态表里的「运行中会话」计数，会话由「连接嘉立创」自动挂接；`.connect-grid` 改为单列，嘉立创 EDA 专业版连接卡片与 AI 模型接口卡片改为上下竖排（1600×1000 下两块宽 1420px，JLC 位于 201–745px、AI 位于 761–1553px，可同时看到两块卡片头部与关键字段）；页面文案同步说明画板约束内容在「设置」中管理。
+- **分析视图铺铜逐块显隐（`static/app.js` / `static/app.css`）**：`pourBlocksOf()` 为每块铜区增加 `key = layer:idx`；`renderPourLegend()` 每行改为 `<button data-pour-toggle>` 并增加右侧小眼睛（开 / 关分别用 `eye` / `eye-off`），状态文字显示面积、「层隐藏」或「已排除」；`_drawPours()` 读取 `S.ui.hiddenPours`，被排除的铜区跳过填充、标签与边框；点击图例行或小眼睛切换该铜区，若所属层被整层隐藏则先恢复该层并显示该铜区；`layers-all-on` 与切换快照时清空 `hiddenPours`；铺铜图例改为可交互（`pointer-events:auto`、可滚动、最大高度 246px）。
+- **当前板图与 AI 定位提示**：左栏 `info-grid` 删除「器件 / 焊盘」和「走线 / 过孔」两格，仅保留板框尺寸与层数；检查器空状态改为「点选板图上的器件」，去掉「或让 AI 帮你定位」；AI 副驾欢迎文案补充「也可以直接说『定位 R2』让我帮你定位并高亮器件」，输入框占位更新为「问点什么，例如：帮我定位 R2、审查这块板的电源与地…」。
+- **左侧新增「设置」页（`static/index.html` / `static/app.js` / `static/app.css`）**：导航在「连接」下方新增「设置」（`data-view="settings"`）；`renderSettings()` 展示画板约束技能状态（已启用 / 已停用、内置默认 / 自定义内容）、当前约束全文编辑框（默认 667 字符，330px 高）、字数与未保存修改提示；提供「保存修改」「恢复默认」「重新载入」按钮；保存 / 恢复默认后 toast 提示并立即生效。
+- **画板约束读取与 AI 辅助修改（`core/ai.py` / `core/server.py` / `core/config.py`）**：默认配置新增 `skills.easyeda_api.constraint = ""`；`easyeda_skill_constraint(settings)` 返回当前生效文本（自定义优先，否则用 `EASYEDA_SKILL_PROMPT`），`run_agent_chat()` 改为动态读取；新增 `revise_easyeda_skill_constraint()`，通过已配置的 OpenAI 兼容接口按用户自然语言要求返回完整修改稿（不自动保存、自动去掉代码围栏）；`update_settings()` 支持保存 / 清空 `constraint`（等于内置默认时回退为空，最长 60000 字符）；新增 `GET /api/skills/easyeda/constraint`、`POST /api/skills/easyeda/constraint`、`POST /api/skills/easyeda/constraint/revise`。设置页「AI 辅助修改」输入修改要求并点击按钮，生成稿填入编辑框并提示核对后保存；未配置 AI 时给出明确错误提示。
+- **实测**：1600×1000 与 1366×768 下连接页无「运行中的会话」列表，两块连接卡片竖排且无横向溢出；分析视图 `info-grid` 仅 `板框尺寸 / 层数`，检查器无「AI」字样，9 块铜区图例均带小眼睛；点击顶层铜区 1 后图例变「已排除」且画布哈希变化，再次点击恢复；隐藏顶层后顶层 7 块图例变「层隐藏」，点击其中一行同时恢复顶层与该铜区；设置页手动改约束保存后 `is_custom=true`、恢复默认保存后回到 667 字符内置默认；`AI 辅助修改` 实际调用 `deepseek-flash` 成功返回修改稿并填入编辑框（不自动保存）；浏览器控制台无异常。`APP_VERSION` 升至 `0.3.13`，`README.md` 同步更新。
+
 ## 2026-12-26 · v0.3.12 — 统一「连接嘉立创」开关：自动挂接会话、绿色「已连接」等宽按钮，移除会话列表重复「连接」按钮
 
 - **统一连接入口（`static/app.js`）**：移除「运行中的会话」每一行里的「连接」按钮（`data-action="connect-session"`）及只被它使用的 `attachSession()`，会话行只显示状态徽标——已挂接为绿色「已连接」，未挂接为灰色「运行中」；栏目标题注明「由上方『连接嘉立创』统一连接」，避免与主按钮冲突。

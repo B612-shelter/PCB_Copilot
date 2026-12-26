@@ -205,6 +205,20 @@ EASYEDA_SKILL_DISABLED_PROMPT = """【EasyEDA 画板约束技能：未启用】
 用户已在板图工作区关闭该技能。不要调用 easyeda_skill 工具，也不要声称正在遵守该技能约束；画板与审查仍按基础规则进行，需要核对嘉立创 API 时可使用 jlc_mcp 等只读工具。"""
 
 
+def easyeda_skill_constraint(settings: dict[str, Any] | None) -> dict[str, Any]:
+    """当前生效的画板约束文本：设置里保存的自定义内容优先，否则用内置默认。"""
+    cfg = ((settings or {}).get("skills") or {}).get("easyeda_api")
+    custom = ""
+    if isinstance(cfg, dict):
+        custom = str(cfg.get("constraint") or "").strip()
+    return {
+        "text": custom or EASYEDA_SKILL_PROMPT,
+        "default_text": EASYEDA_SKILL_PROMPT,
+        "is_custom": bool(custom),
+        "chars": len(custom or EASYEDA_SKILL_PROMPT),
+    }
+
+
 def easyeda_skill_enabled(settings: dict[str, Any] | None) -> bool:
     """技能是否实际生效：用户启用且内置技能文档存在。"""
     cfg = ((settings or {}).get("skills") or {}).get("easyeda_api")
@@ -683,6 +697,76 @@ def _content_to_text(content: Any) -> str:
     return ""
 
 
+def revise_easyeda_skill_constraint(
+    settings: dict[str, Any], current_text: str, instruction: str, timeout: float = 120.0
+) -> dict[str, Any]:
+    """按用户自然语言要求，让 AI 返回一份完整的画板约束修改稿（不直接保存）。"""
+    instruction = str(instruction or "").strip()
+    if not instruction:
+        raise AiError("请先填写想怎么修改画板约束。", code="EMPTY_INSTRUCTION")
+    if not ai_is_configured(settings):
+        raise AiError(
+            "尚未配置可用的 AI 接口，无法使用 AI 辅助修改。",
+            code="CONFIG",
+            hint="请先到右上角设置或连接中心配置 AI 接口并测试连接。",
+        )
+    ai = settings.get("ai") or {}
+    model = (ai.get("model") or "").strip()
+    if not model:
+        raise AiError("尚未填写模型名称，无法使用 AI 辅助修改。", code="CONFIG")
+    current = str(current_text or "").strip() or EASYEDA_SKILL_PROMPT
+    sys_prompt = (
+        "你是 PCB Copilot 的「画板约束」编辑器。用户会用自然语言要求修改一段用于约束 AI PCB 画板与审查行为的系统约束文本。\n"
+        "规则：\n"
+        "1. 只输出修改后的完整约束正文；不要输出解释、前言、差异说明，不要用代码块包裹。\n"
+        "2. 保留未被要求改动的条目与原有结构，只改用户要求的部分；必要时可重排编号。\n"
+        "3. 保留「该技能只约束 AI 画板与审查，不负责连接嘉立创EDA，不启动 Bridge」这一边界。\n"
+        "4. 使用简体中文，要求简洁、可执行、可验证；不要编造不存在的工具、参数或 API。\n"
+    )
+    user_prompt = (
+        "【当前画板约束】\n" + current
+        + "\n\n【用户的修改要求】\n" + instruction
+        + "\n\n请输出修改后的完整画板约束："
+    )
+    payload: dict[str, Any] = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": sys_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        "temperature": 0.2,
+        "max_tokens": 16384,
+        "stream": False,
+    }
+    try:
+        obj = _post_chat_nonstream(settings, payload, timeout=timeout)
+    except AiError as ex:
+        low = (ex.message + " " + ex.detail).lower()
+        if ex.status == 400 and "max_tokens" in low and "max_completion_tokens" in low:
+            payload.pop("max_tokens", None)
+            payload["max_completion_tokens"] = 16384
+            obj = _post_chat_nonstream(settings, payload, timeout=timeout)
+        else:
+            raise
+    choices = obj.get("choices") or []
+    if not choices:
+        raise AiError("AI 没有返回修改结果，请稍后重试。", code="EMPTY_RESPONSE")
+    msg = choices[0].get("message") or {}
+    text = _content_to_text(msg.get("content")).strip()
+    if not text:
+        raise AiError("模型没有返回文本内容（可能输出被截断），请重试或调大最大输出 tokens。", code="EMPTY")
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].strip().startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+    if not text:
+        raise AiError("AI 返回的修改稿为空，请换个说法重试。", code="EMPTY")
+    return {"ok": True, "text": text, "model": model, "usage": obj.get("usage") or None}
+
+
 def _stream_once(settings: dict[str, Any], payload: dict[str, Any], emit: Callable[[dict], None], timeout: float = 120.0) -> dict[str, Any]:
     ai = settings["ai"]
     url = _chat_url(ai.get("base_url", ""))
@@ -868,7 +952,7 @@ def run_agent_chat(
     max_tokens = 16384 if (reasoning_like and configured_max <= 2048) else configured_max
 
     skill_on = easyeda_skill_enabled(settings)
-    skill_block = EASYEDA_SKILL_PROMPT if skill_on else EASYEDA_SKILL_DISABLED_PROMPT
+    skill_block = easyeda_skill_constraint(settings)["text"] if skill_on else EASYEDA_SKILL_DISABLED_PROMPT
     system = (
         SYSTEM_PROMPT
         + "\n\n"

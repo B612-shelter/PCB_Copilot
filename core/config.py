@@ -34,7 +34,7 @@ RUNTIME_FILE = DATA_DIR / "runtime.json"
 
 APP_NAME = "PCB Copilot"
 APP_FULL_NAME = "PCB Copilot · AI PCB 本地工作台"
-APP_VERSION = "0.3.12"
+APP_VERSION = "0.3.13"
 
 for _d in (DATA_DIR, CAPTURE_DIR, EXPORT_DIR, BACKUP_DIR, TMP_DIR,
            INVENTORY_DIR, INVENTORY_STATE_DIR, INVENTORY_BOMS_DIR,
@@ -156,6 +156,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "skills": {
         "easyeda_api": {
             "enabled": True,
+            # 画板约束内容；为空表示使用内置默认约束（见 core/ai.py EASYEDA_SKILL_PROMPT）
+            "constraint": "",
         },
     },
 }

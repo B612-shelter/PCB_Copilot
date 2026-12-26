@@ -22,9 +22,12 @@ from pathlib import Path
 from typing import Any
 
 from .ai import (
+    EASYEDA_SKILL_PROMPT,
     AiError,
+    easyeda_skill_constraint,
     fetch_balance,
     list_models,
+    revise_easyeda_skill_constraint,
     run_agent_chat,
     test_connection,
 )
@@ -350,11 +353,17 @@ class AppContext:
                     ui[k] = ui_in[k]
             skills_in = body.get("skills") if isinstance(body.get("skills"), dict) else {}
             ea_in = skills_in.get("easyeda_api") if isinstance(skills_in.get("easyeda_api"), dict) else {}
-            if "enabled" in ea_in:
+            if "enabled" in ea_in or "constraint" in ea_in:
                 skills_cfg = cur.setdefault("skills", {})
                 ea_cfg = skills_cfg.setdefault("easyeda_api", {})
-                ea_cfg["enabled"] = bool(ea_in["enabled"])
-                self.easyeda_skill.set_enabled(bool(ea_cfg["enabled"]))
+                if "enabled" in ea_in:
+                    ea_cfg["enabled"] = bool(ea_in["enabled"])
+                    self.easyeda_skill.set_enabled(bool(ea_cfg["enabled"]))
+                if "constraint" in ea_in:
+                    text = str(ea_in.get("constraint") or "").strip()
+                    if text == EASYEDA_SKILL_PROMPT.strip():
+                        text = ""
+                    ea_cfg["constraint"] = text[:60000]
             self.settings = cur
             save_settings(cur)
             self.bridge = self._make_bridge()
@@ -1499,6 +1508,13 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/skills/easyeda/status":
                 self._json({"ok": True, "skill": self.ctx.easyeda_skill.status()})
                 return
+            if path == "/api/skills/easyeda/constraint":
+                self._json({
+                    "ok": True,
+                    "constraint": easyeda_skill_constraint(self.ctx.settings),
+                    "skill": self.ctx.easyeda_skill.status(),
+                })
+                return
             if path == "/api/jlc/projects":
                 self._json({"ok": True, "projects": self.ctx.bridge.discover_projects(limit=30)})
                 return
@@ -1603,6 +1619,45 @@ class Handler(BaseHTTPRequestHandler):
                 enabled = bool(body.get("enabled", True))
                 pub = self.ctx.update_settings({"skills": {"easyeda_api": {"enabled": enabled}}})
                 self._json({"ok": True, "skill": self.ctx.easyeda_skill.status(), "settings": pub})
+                return
+            if path == "/api/skills/easyeda/constraint":
+                text = str(body.get("text") or "").strip()
+                if not text:
+                    self._json({
+                        "ok": False,
+                        "error": {"message": "画板约束内容不能为空；如需恢复内置默认，请点「恢复默认」后再保存。", "code": "EMPTY_CONSTRAINT"},
+                        "constraint": easyeda_skill_constraint(self.ctx.settings),
+                    })
+                    return
+                if len(text) > 60000:
+                    self._json({
+                        "ok": False,
+                        "error": {"message": "画板约束内容过长（上限 60000 字符），请精简后再保存。", "code": "TOO_LONG"},
+                    })
+                    return
+                pub = self.ctx.update_settings({"skills": {"easyeda_api": {"constraint": text}}})
+                self._json({
+                    "ok": True,
+                    "constraint": easyeda_skill_constraint(self.ctx.settings),
+                    "skill": self.ctx.easyeda_skill.status(),
+                    "settings": pub,
+                })
+                return
+            if path == "/api/skills/easyeda/constraint/revise":
+                try:
+                    res = revise_easyeda_skill_constraint(
+                        self.ctx.settings,
+                        str(body.get("text") or ""),
+                        str(body.get("instruction") or ""),
+                    )
+                    self._json(res)
+                except AiError as ex:
+                    self._json({
+                        "ok": False,
+                        "error": {"message": ex.message, "code": ex.code, "detail": ex.detail, "hint": ex.hint},
+                    })
+                except Exception as ex:
+                    self._json({"ok": False, "error": {"message": f"AI 辅助修改失败：{ex}", "code": "REVISE_FAILED"}})
                 return
             m_ch = re.match(r"^/api/changes/([A-Za-z0-9_-]+)/(confirm|cancel|undo)$", path)
             if m_ch:
