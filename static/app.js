@@ -2978,9 +2978,10 @@ function constraintState() {
     let notes = '';
     const cErr = c.error && status !== 'executed' && status !== 'undone';
     if (cErr) notes += `<div class="change-note err">${icon('alert')}<span>${esc(c.error)}</span></div>`;
-    if (status === 'executed' && c.result && c.result.disk_verified === false) notes += `<div class="change-note warn">${icon('alert')}<span>修改已写入编辑器并调用保存，但未检测到工程文件落盘变化，请确认工程已真正保存。</span></div>`;
+    const hasLocalProject = !!String((c.board && c.board.project_path) || '').trim();
+    if (status === 'executed' && c.result && c.result.disk_verified === false && hasLocalProject) notes += `<div class="change-note warn">${icon('alert')}<span>修改已写入编辑器并调用保存，但未检测到工程文件落盘变化，请确认工程已真正保存。</span></div>`;
     if (status === 'executed' && c.result && c.result.sync_error) notes += `<div class="change-note warn">${icon('alert')}<span>自动刷新板图失败：${esc(c.result.sync_error)}。请手动点一次「同步嘉立创板图」。</span></div>`;
-    if (status === 'undone' && c.result_undo && c.result_undo.disk_verified === false) notes += `<div class="change-note warn">${icon('alert')}<span>撤销已写入编辑器，但未检测到工程文件落盘变化，请确认已保存。</span></div>`;
+    if (status === 'undone' && c.result_undo && c.result_undo.disk_verified === false && hasLocalProject) notes += `<div class="change-note warn">${icon('alert')}<span>撤销已写入编辑器，但未检测到工程文件落盘变化，请确认已保存。</span></div>`;
     if (status === 'undone' && c.result_undo && c.result_undo.sync_error) notes += `<div class="change-note warn">${icon('alert')}<span>撤销后自动刷新板图失败：${esc(c.result_undo.sync_error)}。</span></div>`;
     if (c.backup && c.backup.name && (status === 'executed' || status === 'undone' || status === 'undo_failed')) {
       notes += `<div class="change-backup">${icon('folder')}<span>修改前已备份：<span class="mono">data/backups/${esc(c.backup.name)}</span>（${esc(c.backup.files ?? '—')} 个文件）</span></div>`;

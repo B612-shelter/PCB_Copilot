@@ -4,6 +4,13 @@
 > 仓库：https://github.com/B612-shelter/PCB_Copilot
 > 本文件按版本持续记录迭代内容，配合 GitHub 提交历史作为连续开发记录。
 
+## 2026-12-26 · v0.3.18 — 修复云端 / 团队工程修改卡片误报“未检测到工程文件落盘变化”
+
+- **根因（`core/server.py` / `static/app.js`）**：云端 / 团队工程没有本地 `project_path`，`confirm_change()` / `undo_change()` 里 `fp_before` 为空，`_wait_disk_change()` 返回 `False`，结果仍记录 `disk_verified: false`；服务端 `out["warning"]` 只在 `fp_before` 非空时才提示落盘失败，但前端 `changeCardHtml()` 只判断 `disk_verified === false` 就显示“修改已写入编辑器并调用保存，但未检测到工程文件落盘变化，请确认工程已真正保存？”，导致云端工程所有成功执行的修改卡片都出现误报——实际上 `pcb_Document.save()` 已成功且读回校验通过，并已同步到最新板图。
+- **后端修复（`core/server.py`）**：`confirm_change()` / `undo_change()` 仅在存在本地工程文件与 `fp_before` 指纹时调用 `_wait_disk_change()`，无本地文件时 `disk_verified = None`（不适用），不再写成 `false`；写入 `result` / `result_undo` 时保留 `None`。`_load_changes()` 加载历史记录时，对 `board.project_path` 为空的记录自动把 `result.disk_verified` / `result_undo.disk_verified` 的 `false` 迁移为 `None` 并保存 `changes.json`。
+- **前端修复（`static/app.js`）**：`changeCardHtml()` 新增 `hasLocalProject = !!String(c.board?.project_path || '').trim()`，仅在存在本地工程路径时才对 `disk_verified === false` 显示落盘警告；历史云端工程修改卡片也立即不再误报。
+- **实测**：重启 v0.3.18 后 2 秒 `/api/health` 通过；`data/changes.json` 中 `chg0003`–`chg0010` 的 `disk_verified` 全部由 `false` 迁移为 `null`；确认刚执行的 VIN 补线已保存在板图快照：`a040be05030ef712`、`a1e538f14ff9ce21`、`c6b83b8c581f9915`、`ba0fccbe940662b6` 四条走线均存在于 `board_cache.json`（41 器件 / 455 走线 / 3 铺铜，`snapshot.synced_at=2026-12-26T14:16:42+08:00`）；服务当前 `version=0.3.18`、`connected=true`、`stale=false`，已挂接「考核2」。`APP_VERSION` 升至 `0.3.18`，`README.md`、`CHANGELOG.md` 同步更新并推送 GitHub。
+
 ## 2026-12-26 · v0.3.17 — 修复连接后仍提示“板图快照已过期（缓存态）”导致 AI 无法提议改板
 
 - **根因（`core/server.py`）**：服务重启时 `_load_initial_board()` 从 `board_cache.json` 加载上次快照并标记 `state.stale=true`；「考核2」是云端 / 团队工程，快照与 CLI 会话的 `path` 都为空，旧 `_auto_attach()` 只按 `project_path` 匹配并直接 return，导致重启后不会自动连接；手动调 `/api/jlc/attach` 时 `attach_session()` 只设置 `attached_session` 而不同步板图，于是出现“已连接 + stale=true（缓存态）”；运行实时 DRC 只更新 `snapshot.drc`，不会刷新器件/走线/铺铜几何也不清 `stale`；AI 调 `propose_primitive_change` 时被 `_write_block_reason()` 返回“板图快照已过期（缓存态），请先同步最新板图后再修改。”反复重试仍然失败。

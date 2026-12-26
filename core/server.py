@@ -579,6 +579,7 @@ class AppContext:
             raw = json.loads(CHANGES_FILE.read_text(encoding="utf-8"))
             items = raw.get("items") if isinstance(raw, dict) else []
             seq = int(raw.get("seq") or 0) if isinstance(raw, dict) else 0
+            migrated = False
             for it in items or []:
                 if not isinstance(it, dict) or not it.get("id"):
                     continue
@@ -589,11 +590,22 @@ class AppContext:
                 elif st == "undoing":
                     it["status"] = "undo_failed"
                     it["error"] = "上次撤销过程中服务被中断，请先同步板图确认实际状态。"
+                # 云端/团队工程没有本地工程文件，无法做磁盘落盘指纹核验；
+                # 旧记录里的 disk_verified=false 只是“不适用”，迁移为 null，避免卡片误报未保存。
+                local_project = str(((it.get("board") or {}).get("project_path") or "")).strip()
+                if not local_project:
+                    for rk in ("result", "result_undo"):
+                        rv = it.get(rk)
+                        if isinstance(rv, dict) and rv.get("disk_verified") is False:
+                            rv["disk_verified"] = None
+                            migrated = True
                 self.changes[str(it["id"])] = it
                 m = re.search(r"(\d+)$", str(it["id"]))
                 if m:
                     seq = max(seq, int(m.group(1)))
             self.change_seq = seq
+            if migrated:
+                self._save_changes()
         except Exception:
             self.changes = {}
             self.change_seq = 0
@@ -1983,7 +1995,7 @@ return { saved: true, actual, created_id: createdId, rebuilt };
             fp_before = _project_pcb_fingerprint(project_path) if project_path and Path(project_path).exists() else ""
             is_prim = self._is_primitive_change(c)
             res = self._exec_primitive_via_mcp(c, c["before"], c["after"], session_id, "execute") if is_prim else self._exec_via_mcp(c, c["before"], c["after"], session_id)
-            disk_ok = self._wait_disk_change(project_path, fp_before)
+            disk_ok = self._wait_disk_change(project_path, fp_before) if fp_before else None
             sync_err = ""
             try:
                 self.sync_board()
@@ -1999,7 +2011,7 @@ return { saved: true, actual, created_id: createdId, rebuilt };
                 c["executed_at"] = now_iso
                 c["updated_at"] = now_iso
                 c["updated_ts"] = time.time()
-                c["result"] = {"saved": True, "disk_verified": bool(disk_ok), "after_actual": after_actual, "sync_error": sync_err}
+                c["result"] = {"saved": True, "disk_verified": disk_ok, "after_actual": after_actual, "sync_error": sync_err}
                 if not sync_err:
                     if is_prim:
                         self._bump(
@@ -2108,7 +2120,7 @@ return { saved: true, actual, created_id: createdId, rebuilt };
                 res = self._exec_primitive_via_mcp(c, from_st, to_st, session_id, "undo")
             else:
                 res = self._exec_via_mcp(c, c["after"], c["before"], session_id)
-            disk_ok = self._wait_disk_change(project_path, fp_before)
+            disk_ok = self._wait_disk_change(project_path, fp_before) if fp_before else None
             sync_err = ""
             try:
                 self.sync_board()
@@ -2120,7 +2132,7 @@ return { saved: true, actual, created_id: createdId, rebuilt };
                 c["undone_at"] = now_iso
                 c["updated_at"] = now_iso
                 c["updated_ts"] = time.time()
-                c["result_undo"] = {"saved": True, "disk_verified": bool(disk_ok), "after_actual": res.get("actual") or {}, "sync_error": sync_err}
+                c["result_undo"] = {"saved": True, "disk_verified": disk_ok, "after_actual": res.get("actual") or {}, "sync_error": sync_err}
                 if not sync_err:
                     if is_prim:
                         self._bump(
