@@ -108,27 +108,89 @@ class JlcBridge:
                 return str(Path(c))
         return None
 
+    @staticmethod
+    def _kill_tree(proc: subprocess.Popen) -> None:
+        if IS_WIN:
+            try:
+                subprocess.run(
+                    ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                    capture_output=True,
+                    timeout=3.0,
+                    creationflags=CREATE_NO_WINDOW,
+                )
+            except Exception:
+                pass
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
     def _run(self, args: list[str], timeout: float = 25.0) -> subprocess.CompletedProcess:
         exe = self.resolve_exe()
         if not exe:
             raise JlcError("没有找到嘉立创 EDA 专业版（lceda-pro.exe），请在连接中心设置安装路径。", "NOT_INSTALLED")
         cmd = [exe] + args
         try:
-            return subprocess.run(
+            proc = subprocess.Popen(
                 cmd,
-                capture_output=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=timeout,
                 creationflags=CREATE_NO_WINDOW if IS_WIN else 0,
             )
-        except subprocess.TimeoutExpired as ex:
-            raise JlcError(f"嘉立创 EDA CLI 响应超时（{timeout:.0f}s）", "TIMEOUT") from ex
         except FileNotFoundError as ex:
             raise JlcError("嘉立创 EDA 可执行文件不存在，请检查安装路径。", "NOT_INSTALLED") from ex
         except Exception as ex:
             raise JlcError(f"无法启动嘉立创 EDA CLI：{ex}", "SPAWN_FAILED") from ex
+
+        out_chunks: list[str] = []
+        err_chunks: list[str] = []
+
+        def _pump(stream: Any, chunks: list[str]) -> None:
+            try:
+                while True:
+                    chunk = stream.readline()
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+            except Exception:
+                pass
+
+        t_out = threading.Thread(target=_pump, args=(proc.stdout, out_chunks), daemon=True)
+        t_err = threading.Thread(target=_pump, args=(proc.stderr, err_chunks), daemon=True)
+        t_out.start()
+        t_err.start()
+
+        try:
+            returncode = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired as ex:
+            self._kill_tree(proc)
+            try:
+                proc.wait(timeout=1.5)
+            except Exception:
+                pass
+            raise JlcError(f"嘉立创 EDA CLI 响应超时（{timeout:.0f}s）", "TIMEOUT") from ex
+        except Exception as ex:
+            self._kill_tree(proc)
+            raise JlcError(f"嘉立创 EDA CLI 调用失败：{ex}", "CLI_FAILED") from ex
+
+        # lceda-pro 是 Electron 壳：命令行进程退出后，后台子进程可能仍持有 stdout/stderr 写端，
+        # 等待管道 EOF 会一直卡到 timeout（即使 JSON 早已输出完）。这里只等进程退出，再给读取线程
+        # 一个很短的排空窗口，然后直接关闭管道并返回已收到的内容。
+        deadline = time.time() + 1.0
+        for t in (t_out, t_err):
+            remain = max(0.0, deadline - time.time())
+            if remain > 0:
+                t.join(remain)
+        for stream in (proc.stdout, proc.stderr):
+            try:
+                stream.close()
+            except Exception:
+                pass
+        return subprocess.CompletedProcess(cmd, returncode, "".join(out_chunks), "".join(err_chunks))
 
     def _call(self, args: list[str], timeout: float = 25.0) -> Any:
         proc = self._run(args, timeout=timeout)

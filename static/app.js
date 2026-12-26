@@ -495,6 +495,127 @@
       });
     }
 
+    /** 把待确认的走线/铺铜变更（before → after）框进视野 */
+    flyToPrimitivePreview(pv) {
+      if (!this.snap || !pv || this.cssW < 10) return;
+      const states = [pv.before, pv.after].filter(Boolean);
+      if (!states.length) return;
+      let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity;
+      const addPt = (xmm, ymm, pad = 0) => {
+        const x = Number(xmm) / MIL_TO_MM, y = Number(ymm) / MIL_TO_MM;
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+        minx = Math.min(minx, x - pad); maxx = Math.max(maxx, x + pad);
+        miny = Math.min(miny, y - pad); maxy = Math.max(maxy, y + pad);
+      };
+      for (const st of states) {
+        if (st.x1_mm !== undefined && st.x1_mm !== null) {
+          const pad = Math.max((Number(st.width_mm) || 0) / MIL_TO_MM / 2, 4) + 30;
+          addPt(st.x1_mm, st.y1_mm, pad); addPt(st.x2_mm, st.y2_mm, pad);
+        } else if (Array.isArray(st.rings_mm)) {
+          for (const ring of st.rings_mm) for (const pt of (ring || [])) addPt(pt[0], pt[1], 35);
+        }
+      }
+      if (![minx, miny, maxx, maxy].every(Number.isFinite)) return;
+      const bw = Math.max(maxx - minx, 600), bh = Math.max(maxy - miny, 500);
+      const edge = Math.min(50, Math.max(20, Math.min(this.cssW, this.cssH) * 0.07));
+      const fit = this.view.fit || 1;
+      const ns = clamp(Math.min((this.cssW - edge * 2) / bw, (this.cssH - edge * 2) / bh), fit * 0.85, fit * 2.1);
+      const cx = (minx + maxx) / 2, cy = (miny + maxy) / 2;
+      this._animateTo(ns, this.cssW / 2 - cx * ns, this.cssH / 2 - cy * ns, 420, () => {
+        this._startPulse(cx, cy, Math.max(bw, bh) * 0.42);
+      });
+    }
+
+    _drawPrimitivePreview(ctx, pv, view) {
+      const { sx, sy, s, now } = view;
+      const W = this.cssW, H = this.cssH;
+      const target = pv.target_type;
+      const before = pv.before, after = pv.after;
+      const mm2px = (x, y) => [sx(Number(x) / MIL_TO_MM), sy(Number(y) / MIL_TO_MM)];
+      const drawLabel = (text, cx, cy) => {
+        ctx.save();
+        ctx.font = `600 10.5px ${FONT_MONO}`;
+        const tw = ctx.measureText(text).width + 14;
+        const lx = clamp(cx - tw / 2, 6, W - tw - 6);
+        const ly = clamp(cy, 6, H - 24);
+        ctx.fillStyle = 'rgba(5,24,26,0.94)';
+        ctx.beginPath(); ctx.roundRect(lx, ly, tw, 20, 5); ctx.fill();
+        ctx.strokeStyle = 'rgba(45,212,191,0.85)'; ctx.lineWidth = 1.1;
+        ctx.shadowColor = 'rgba(45,212,191,0.45)'; ctx.shadowBlur = 10; ctx.stroke();
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = '#a7f3e4'; ctx.textBaseline = 'middle';
+        ctx.fillText(text, lx + 7, ly + 10.5);
+        ctx.restore();
+      };
+      ctx.save();
+      ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      if (target === 'track') {
+        const drawT = (st, stroke, fill, dashed, glow) => {
+          if (!st) return null;
+          const [x1, y1] = mm2px(st.x1_mm, st.y1_mm);
+          const [x2, y2] = mm2px(st.x2_mm, st.y2_mm);
+          if (![x1, y1, x2, y2].every(Number.isFinite)) return null;
+          ctx.save();
+          ctx.strokeStyle = stroke; ctx.fillStyle = fill;
+          ctx.lineWidth = Math.max(2.2, (Number(st.width_mm || 0.25) / MIL_TO_MM) * s + (dashed ? 0 : 1.8));
+          if (dashed) ctx.setLineDash([7, 5]);
+          if (glow) { ctx.shadowColor = 'rgba(45,212,191,0.7)'; ctx.shadowBlur = 12; }
+          ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+          if (!dashed) {
+            ctx.setLineDash([]); ctx.shadowBlur = 0;
+            for (const [px, py] of [[x1, y1], [x2, y2]]) {
+              ctx.beginPath(); ctx.arc(px, py, 4.2, 0, Math.PI * 2); ctx.fill();
+            }
+          }
+          ctx.restore();
+          return [x1, y1, x2, y2];
+        };
+        drawT(before, 'rgba(255,255,255,0.55)', 'rgba(255,255,255,0.75)', true, false);
+        const pts = drawT(after, 'rgba(45,212,191,0.95)', 'rgba(45,212,191,1)', false, true);
+        const ref = pts || (before ? mm2px(before.x1_mm, before.y1_mm).concat(mm2px(before.x2_mm, before.y2_mm)) : null);
+        if (ref && ref.every(Number.isFinite)) {
+          const text = pv.action === 'add_track' ? '待确认：新增走线' : pv.action === 'delete_track' ? '待确认：删除走线' : '待确认：修改走线';
+          drawLabel(text, (ref[0] + ref[2]) / 2, Math.min(ref[1], ref[3]) - 30);
+        }
+      } else if (target === 'pour') {
+        const drawRings = (st, fill, stroke, dashed, glow) => {
+          if (!st || !Array.isArray(st.rings_mm) || !st.rings_mm.length) return null;
+          let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity;
+          ctx.save();
+          ctx.beginPath();
+          for (const ring of st.rings_mm) {
+            const pts = (ring || []).map(([x, y]) => mm2px(x, y)).filter(([x, y]) => Number.isFinite(x) && Number.isFinite(y));
+            if (!pts.length) continue;
+            pts.forEach(([px, py], i) => {
+              if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+              minx = Math.min(minx, px); maxx = Math.max(maxx, px);
+              miny = Math.min(miny, py); maxy = Math.max(maxy, py);
+            });
+            ctx.closePath();
+          }
+          if (!Number.isFinite(minx)) { ctx.restore(); return null; }
+          ctx.fillStyle = fill; ctx.fill('evenodd');
+          ctx.strokeStyle = stroke; ctx.lineWidth = 2;
+          if (dashed) ctx.setLineDash([8, 5]);
+          if (glow) { ctx.shadowColor = 'rgba(45,212,191,0.65)'; ctx.shadowBlur = 12; }
+          ctx.stroke();
+          ctx.restore();
+          return { cx: (minx + maxx) / 2, cy: miny };
+        };
+        drawRings(before, 'rgba(255,255,255,0.06)', 'rgba(255,255,255,0.55)', true, false);
+        const box = drawRings(after, 'rgba(45,212,191,0.14)', 'rgba(45,212,191,0.95)', false, true);
+        const ref = box || (before && before.rings_mm && before.rings_mm[0] && before.rings_mm[0][0] ? (() => {
+          const [px, py] = mm2px(before.rings_mm[0][0][0], before.rings_mm[0][0][1]);
+          return { cx: px, cy: py };
+        })() : null);
+        if (ref) {
+          const text = pv.action === 'add_pour' ? '待确认：新增铺铜' : pv.action === 'delete_pour' ? '待确认：删除铺铜' : '待确认：修改铺铜';
+          drawLabel(text, ref.cx, ref.cy - 30);
+        }
+      }
+      ctx.restore();
+    }
+
     _startPulse(x, y, rWorld) {
       this.pulse = { x, y, r: Math.max(50, rWorld * 0.55), t0: performance.now() + 140 };
       cancelAnimationFrame(this._rafPulse);
@@ -1194,6 +1315,10 @@
         }
       }
 
+      if (pv && pv.status === 'pending' && pv.target_type) {
+        this._drawPrimitivePreview(ctx, pv, { sx, sy, s, now });
+      }
+
       // ---------- 8. DRC 标记 ----------
       const markers = [];
       if (L.drc !== false) {
@@ -1372,6 +1497,7 @@
         if (f.type === 'component' && pvNew && pvNew.status === 'pending' && pvNew.action === 'move' && S.viewer.flyToPreview) {
           S.viewer.flyToPreview(pvNew);
         } else if (f.type === 'component' && getComp(f.designator)) S.viewer.flyToComp(f.designator);
+        else if (f.type === 'primitive' && pvNew && pvNew.status === 'pending' && S.viewer.flyToPrimitivePreview) S.viewer.flyToPrimitivePreview(pvNew);
         else if (f.type === 'net') S.viewer._startPulse((snap?.bounds?.w || 1000) / 2, (snap?.bounds?.h || 800) / 2, 600);
       }
     } else if (!f) {
@@ -2789,7 +2915,11 @@ function constraintState() {
     if (force || isChatNearBottom()) box.scrollTop = box.scrollHeight;
   }
 
-  const CHANGE_ACTION_LABELS = { move: '移动器件', set_value: '修改器件值', set_designator: '修改位号' };
+  const CHANGE_ACTION_LABELS = {
+    move: '移动器件', set_value: '修改器件值', set_designator: '修改位号',
+    add_track: '新增走线', update_track: '修改走线', delete_track: '删除走线',
+    add_pour: '新增铺铜', update_pour: '修改铺铜', delete_pour: '删除铺铜',
+  };
   const CHANGE_STATUS_CLS = {
     pending: 'amber', executing: 'blue', undoing: 'blue', executed: 'green', undone: 'teal',
     failed: 'red', undo_failed: 'red', cancelled: 'gray', stale: 'gray',
@@ -2864,6 +2994,7 @@ function constraintState() {
       btns.push(`<button class="btn ghost sm" type="button" data-change-locate="${esc(c.id)}" ${dis}>${icon('board')}在板图定位</button>`);
     }
     const ico = status === 'pending' ? 'edit' : (status === 'executed' || status === 'undone' ? 'check' : (status === 'cancelled' ? 'x' : 'alert'));
+    const targetText = c.target_type ? `对象 ${c.target_label || c.primitive_id || '—'}` : `器件 ${c.designator || '—'}`;
     return `<div class="change-card st-${esc(status)} ${opts.compact ? 'compact' : ''}" data-change-card="${esc(c.id)}">
       <div class="change-head">
         <span class="change-ico ${cls}">${icon(ico)}</span>
@@ -2874,7 +3005,7 @@ function constraintState() {
       </div>
       ${c.reason ? `<div class="change-reason"><b>AI 的修改理由</b>${esc(c.reason)}</div>` : ''}
       <div class="change-diff">${diffRows}</div>
-      <div class="change-target">${icon('board')}<span>目标工程：${proj} · 器件 ${esc(c.designator || '—')}</span></div>
+      <div class="change-target">${icon('board')}<span>目标工程：${proj} · ${esc(targetText)}</span></div>
       ${notes}
       <div class="change-actions">${btns.join('')}</div>
     </div>`;
@@ -2915,6 +3046,20 @@ function constraintState() {
   function locateChange(cid) {
     const c = S.ui.changes.byId[cid];
     if (!c) return;
+    if (c.target_type) {
+      const pv = c.status === 'pending' ? c : { target_type: c.target_type, action: c.action, before: c.before, after: c.after };
+      const go = () => {
+        if (c.status === 'pending') applyBoardState({ preview_change_id: cid }, { noFly: true, local: true });
+        if (S.viewer && S.viewer.flyToPrimitivePreview) S.viewer.flyToPrimitivePreview(pv);
+      };
+      if (S.view !== 'board') {
+        setView('board');
+        setTimeout(go, 280);
+      } else {
+        go();
+      }
+      return;
+    }
     const des = ['executed', 'undo_failed', 'undoing'].includes(c.status)
       ? ((c.after && c.after.designator) || c.designator)
       : ((c.before && c.before.designator) || c.designator);
@@ -2942,7 +3087,10 @@ function constraintState() {
     else if (status === 'cancelled') ico = icon('stop');
     let arg = '';
     if (t.args) {
-      if (t.args.designator) arg = t.args.designator + (t.name === 'propose_component_change' ? ` · ${CHANGE_ACTION_LABELS[t.args.action] || t.args.action || ''}` : '');
+      if (t.name === 'propose_primitive_change' || t.name === 'list_board_primitives') {
+        const targetTxt = t.args.target === 'track' ? '走线' : (t.args.target === 'pour' ? '铺铜' : '走线/铺铜');
+        arg = [targetTxt, CHANGE_ACTION_LABELS[t.args.action] || t.args.action || '', t.args.id ? String(t.args.id).slice(0, 8) : ''].filter(Boolean).join(' · ');
+      } else if (t.args.designator) arg = t.args.designator + (t.name === 'propose_component_change' ? ` · ${CHANGE_ACTION_LABELS[t.args.action] || t.args.action || ''}` : '');
       else if (t.args.net) arg = t.args.net;
       else if (t.name === 'run_drc') arg = '实时检查';
       else if (t.name === 'jlc_api_doc') arg = t.args.class_name || t.args.method_name || t.args.search || 'API 文档';
@@ -3607,6 +3755,7 @@ function constraintState() {
       if (!res.ok) throw new Error(res.error?.message || '同步失败');
       S.ui.syncing = false;
       showStageLoading(false);
+      syncBoardLoadingUI();
       S.board.snapshot = res.board.snapshot;
       S.board.state = { ...S.board.state, ...res.board.state };
       // 同步完成后直接进入分析视图（只保留矢量分析视图）
@@ -4084,7 +4233,7 @@ function constraintState() {
           </div>
         </div>
         <div class="settings-row" style="margin-top:12px">
-          <div class="settings-row-main"><b>允许 AI 提议修改板图（受控写入）</b><span>开启后 AI 可生成 move（移动器件）/ set_value（改器件值）/ set_designator（改位号）的待确认变更；必须由你在卡片上点击「确认执行」才会通过 MCP 写入，执行前自动备份到 data/backups，执行后可撤销一次。关闭后 AI 只能分析。</span></div>
+          <div class="settings-row-main"><b>允许 AI 提议修改板图（受控写入）</b><span>开启后 AI 可生成器件 move（移动器件）/ set_value（改器件值）/ set_designator（改位号），以及走线/铺铜 add / update / delete 的待确认变更；必须由你在卡片上点击「确认执行」才会通过 MCP 写入，执行前自动备份到 data/backups，执行后可撤销一次。铺铜或走线修改会自动重建覆铜并保存工程。关闭后 AI 只能分析。</span></div>
           <button type="button" class="switch ${sd.jlc.allow_ai_writes !== false ? 'on' : ''}" id="swAllowWrites" aria-label="允许 AI 修改板图"></button>
         </div>
         <div class="notice info" style="margin-top:12px">${icon('info')}<span>当前检测：${exeOk ? `已找到嘉立创 EDA <b>v${esc(S.jlc.version || '—')}</b>，${(S.jlc.sessions || []).length} 个会话运行中。` : '未在指定路径找到 lceda-pro.exe，请检查安装位置。'} 修改路径保存后会自动重新检测，无需重启工作台。</span></div>`;

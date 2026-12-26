@@ -21,6 +21,8 @@ TOOL_LABELS = {
     "run_drc": "运行 DRC",
     "get_component": "读取器件详情",
     "propose_component_change": "提议修改器件",
+    "list_board_primitives": "读取走线与铺铜",
+    "propose_primitive_change": "提议修改走线/铺铜",
     "jlc_api_doc": "查询嘉立创 API",
     "jlc_mcp": "嘉立创 MCP",
     "easyeda_skill": "EasyEDA 画板约束技能",
@@ -115,6 +117,70 @@ TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "list_board_primitives",
+            "description": (
+                "读取当前板图的走线（track）和铺铜（pour）图元列表，返回每段的 primitive id、网络、层与毫米坐标（走线：x1/y1/x2/y2/线宽；"
+                "铺铜：名称、轮廓 rings_mm、层、优先级、边框线宽、填充方式）。修改或删除走线/铺铜前，必须先调用本工具拿到准确 id 与当前值；"
+                "也用于查看某网络/某层的走线和铺铜分布。只读，不会修改板图。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "target": {"type": "string", "enum": ["all", "track", "pour"], "description": "要读取的图元类型，默认 all（同时返回走线与铺铜）"},
+                    "id": {"type": "string", "description": "可选：只读取指定图元 id 的详情"},
+                    "net": {"type": "string", "description": "可选：按网络名称过滤，例如 GND、+3V3"},
+                    "layer": {"type": "integer", "description": "可选：按层号过滤，1=顶层，2=底层，内层如 15"},
+                    "limit": {"type": "integer", "description": "每种图元最多返回多少条，默认 80，最大 300；可用 net/layer/id 进一步过滤"},
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_primitive_change",
+            "description": (
+                "生成一条“待用户确认”的走线（track）或铺铜（pour）修改，不会立即执行。仅对已连接嘉立创 EDA 的真实板图有效。"
+                "支持：add（新增）、update（修改现有图元，必须提供 id 与要改的字段）、delete（删除现有图元，必须提供 id）。"
+                "走线字段：net、layer、x1_mm/y1_mm/x2_mm/y2_mm（端点，mm）、width_mm（线宽 mm，0.05–5.0）。"
+                "铺铜字段：net、layer、polygon_mm（外轮廓 [[x_mm,y_mm],...]，至少 3 个点且不能自相交）、name、priority（0–10）、fill_method（solid/90grid/45grid）、preserve_silos。注意：嘉立创 EDA 当前 API 创建/修改铺铜都不会保存自定义边框线宽（实测固定为 0.2 mm），所以不要传 line_width_mm，也不要向用户承诺能改铺铜边框线宽。"
+                "update 走线或铺铜时，只需传要修改的字段，其余保持当前值；修改/删除前先用 list_board_primitives 确认 id 与当前状态。"
+                "执行确认后会备份工程、写入并保存，铺铜/走线修改会自动重建覆铜并同步板图。"
+                "坐标单位 mm，原点在板框左上角、X 向右 Y 向下；在用户点击「确认执行」并收到新的工具结果前，绝不能声称已经修改完成或已保存。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "target": {"type": "string", "enum": ["track", "pour"], "description": "图元类型：track=走线，pour=铺铜"},
+                    "action": {"type": "string", "enum": ["add", "update", "delete"], "description": "操作：add 新增 / update 修改 / delete 删除"},
+                    "id": {"type": "string", "description": "update/delete 必填：现有走线或铺铜的 primitive id（由 list_board_primitives 获取）"},
+                    "net": {"type": "string", "description": "网络名称（add 必填；update 可选），必须来自当前板图网络列表"},
+                    "layer": {"type": "integer", "description": "铜层号：1=顶层、2=底层，内层如 15（按板图 layers 中的铜层为准）"},
+                    "x1_mm": {"type": "number", "description": "走线起点 X（mm，原点板框左上角，向右为正）"},
+                    "y1_mm": {"type": "number", "description": "走线起点 Y（mm，原点板框左上角，向下为正）"},
+                    "x2_mm": {"type": "number", "description": "走线终点 X（mm）"},
+                    "y2_mm": {"type": "number", "description": "走线终点 Y（mm）"},
+                    "width_mm": {"type": "number", "description": "走线线宽（mm，0.05–5.0）"},
+                    "polygon_mm": {
+                        "type": "array",
+                        "description": "铺铜外轮廓顶点数组 [[x_mm, y_mm], ...]（mm，至少 3 个点，简单多边形；矩形按顺时针或逆时针给 4 个角点即可）；add 必填，update 可选",
+                        "items": {"type": "array", "items": {"type": "number"}},
+                    },
+                    "name": {"type": "string", "description": "铺铜名称（add 不填会自动命名 AI_POUR_n；update 可选）"},
+                    "priority": {"type": "integer", "description": "铺铜优先级 0–10，数值越大优先级越高（具体排序以嘉立创为准）"},
+                    "line_width_mm": {"type": "number", "description": "请勿填写：嘉立创 EDA 当前 API 创建/修改铺铜都不保存自定义边框线宽（实测固定为 0.2 mm），省略即可"},
+                    "fill_method": {"type": "string", "enum": ["solid", "90grid", "45grid"], "description": "铺铜填充方式：solid 实心（默认）/ 90grid 网格 / 45grid 45°网格"},
+                    "preserve_silos": {"type": "boolean", "description": "是否保留孤岛铜（默认 false）"},
+                    "reason": {"type": "string", "description": "简短说明为什么这样改（显示在确认卡片上）"},
+                },
+                "required": ["target", "action", "reason"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "jlc_api_doc",
             "description": (
                 "通过嘉立创 EDA 官方 MCP 服务查询扩展 API 文档。"
@@ -141,7 +207,7 @@ TOOLS: list[dict[str, Any]] = [
                 "action=help 查看命令说明（path 可留空或填如 doc.api、format.validate）；"
                 "action=discover 按关键词检索命令；"
                 "action=call 仅允许只读命令白名单（doc.api、doc.format、doc.external、session.list、functions、format.validate、doctor），"
-                "任何修改板图的操作都会被拒绝——改板必须通过 propose_component_change 生成待确认变更。"
+                "任何修改板图的操作都会被拒绝——改板必须通过 propose_component_change（器件）或 propose_primitive_change（走线/铺铜）生成待确认变更。"
             ),
             "parameters": {
                 "type": "object",
@@ -164,7 +230,7 @@ TOOLS: list[dict[str, Any]] = [
                 "共 287 篇 Markdown）。该技能只用于约束 AI 的画板与审查行为，不连接嘉立创EDA、不启动 Bridge；嘉立创连接由 MCP 负责。"
                 "当需要核对 EasyEDA / 嘉立创EDA 的 API 类与方法签名、图元/封装/原理图/PCB/库操作、坐标单位、DRC 或审查依据时调用（仅在用户启用该技能后可用）。"
                 "action=search 按关键词搜索文档并返回命中路径与片段；action=read 精读 search 返回的 .md 文档路径（每次最多约 1.4 万字符，过长会截断）；"
-                "action=status 查看技能启用状态与文档规模。本工具只读，不会修改板图或工程；真正改板仍需通过 propose_component_change 生成待确认变更。"
+                "action=status 查看技能启用状态与文档规模。本工具只读，不会修改板图或工程；真正改板仍需通过 propose_component_change（器件）或 propose_primitive_change（走线/铺铜）生成待确认变更。"
             ),
             "parameters": {
                 "type": "object",
@@ -181,14 +247,14 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 SYSTEM_PROMPT = """你是 PCB Copilot，一名嵌入在本地 PCB 工作台中的资深硬件 / PCB 工程师 AI 副驾。
-你可以看到当前板图的结构化快照，并可通过工具在工作台和嘉立创 EDA 专业版中选中器件、高亮网络、运行实时 DRC、查询嘉立创扩展 API 文档，以及检索内置的 EasyEDA API Skill 文档；对器件的修改只能以“待确认变更”的方式提议。
+你可以看到当前板图的结构化快照，并可通过工具在工作台和嘉立创 EDA 专业版中选中器件、高亮网络、运行实时 DRC、查询嘉立创扩展 API 文档，以及检索内置的 EasyEDA API Skill 文档；对器件、走线和铺铜的修改只能以“待确认变更”的方式提议。
 
 回答要求：
 1. 用中文回答，先给结论，再给依据和可执行建议；用 Markdown 小标题、列表、表格组织内容，避免空泛套话。
 2. 只根据提供的板图数据下结论。数据不足时明确说明还需要补充什么信息，不编造网络连接、器件参数、DRC 结果或制造规则。
 3. 当问题涉及具体器件、网络或 DRC 条目时，优先调用工具在嘉立创 EDA 和工作台里定位或高亮，方便用户对照画面。每次回答通常调用 1~3 次工具即可，不必强行调用。
-4. 【受控修改】当用户明确要求移动器件、改器件值或改位号时，必须调用 propose_component_change 生成待确认变更；该工具只生成预览，不会立即执行。调用后向用户说明：变更卡片已生成、具体改了什么、为什么，请其核对后点击「确认执行」或「取消」。在用户确认并看到新的工具结果之前，绝不能说已经修改完成或已保存；如果用户只想要建议而没让你动手，就先给建议并询问是否需要生成变更卡片。
-5. 当前受控修改只支持：move（移动/旋转，坐标单位 mm、原点在板框左上角、X 向右 Y 向下）、set_value（改器件值）、set_designator（改位号）。其他修改（走线、增删器件、焊盘、层）暂不支持，遇到时明确说明并给出可执行的手动操作建议。演示板或未连接嘉立创会话时 propose_component_change 会失败，此时要如实说明需要先连接真实工程，不要绕过。
+4. 【受控修改】当用户明确要求移动器件、改器件值、改位号，或新增/修改/删除走线、铺铜时，必须调用对应工具生成待确认变更：器件用 propose_component_change，走线/铺铜用 propose_primitive_change；这些工具只生成预览，不会立即执行。修改或删除走线/铺铜前，必须先用 list_board_primitives 读取图元 id 与当前毫米坐标/轮廓，不能凭空编造 id 或坐标。调用后向用户说明：变更卡片已生成、具体改了什么、为什么，请其核对后点击「确认执行」或「取消」。在用户确认并看到新的工具结果之前，绝不能说已经修改完成或已保存；如果用户只想要建议而没让你动手，就先给建议并询问是否需要生成变更卡片。
+5. 当前受控修改支持：器件 move（移动/旋转，坐标单位 mm、原点在板框左上角、X 向右 Y 向下）、set_value（改器件值）、set_designator（改位号）；走线 track 与铺铜 pour 的 add / update / delete（走线端点/线宽/层/网络；铺铜外轮廓 polygon_mm、网络、层、名称、优先级、填充方式；铺铜边框线宽无法通过嘉立创 API 保存，固定 0.2 mm，不要承诺修改线宽）。走线/铺铜修改确认后会自动重建覆铜并保存工程。其他修改（增删器件、焊盘、层叠设置）暂不支持，遇到时明确说明并给出可执行的手动操作建议。演示板或未连接嘉立创会话时变更工具会失败，此时要如实说明需要先连接真实工程，不要绕过。
 6. 需要核对嘉立创扩展 API（类名、方法签名、图元/库操作细节、坐标单位、扩展开发规范）时，若 EasyEDA 画板约束技能已启用，可调用 easyeda_skill（search/read）检索并阅读工作台内置的官方文档；也可调用 jlc_api_doc 或 jlc_mcp 查询在线帮助；不要凭记忆编造 API。这些工具都只读，不能直接改板。
 7. 如果板图来源是“内置演示板（合成数据）”，请在第一次回答开头用一句话提醒用户这是演示数据，不代表真实可制造设计。
 8. 回答尽量控制在 600 字以内；复杂审查可以分点给出优先级，不要重复堆砌上下文里已有的全部清单。"""
@@ -198,7 +264,7 @@ EASYEDA_SKILL_PROMPT = """【EasyEDA 画板约束技能：已启用】
 1. 依据文档：涉及 PCB 图元、封装、层、网络、DRC、坐标单位、API 类 / 方法签名与限制时，先用 easyeda_skill（search / read）检索并精读官方文档，再下结论；不得凭记忆编造类名、方法、参数、单位或规则。
 2. 命名规范：中文统一称「嘉立创EDA」，英文统一称「EasyEDA」，不要使用其他拼写。
 3. 单位与代码约束：PCB 坐标 1 unit = 1mil（1mm ≈ 39.37 units），原理图坐标 1 unit = 0.01inch（10mil）；文档代码中所有异步 API 必须 await，必须用 return 返回结果，禁用 Node.js API（fs、path 等）。
-4. 画板约束：先核对当前板图快照中的器件、封装、网络、层与坐标，再给方案或调用工具；任何修改只能调用 propose_component_change 生成待确认变更，经用户确认后才受控写入，绝不能声称已经直接改板或保存成功。
+4. 画板约束：先核对当前板图快照中的器件、封装、网络、层与坐标，再给方案或调用工具；任何修改只能调用 propose_component_change（器件）或 propose_primitive_change（走线/铺铜）生成待确认变更，经用户确认后才受控写入，绝不能声称已经直接改板或保存成功。
 5. 审查约束：每条问题必须给出板图证据（位号 / 网络 / 位置或 DRC 条目）、判断依据（文档条款或明确的设计规则）和风险等级；数据或文档不足时明确说明缺少什么，不编造 DRC 结果或制造规则。"""
 
 EASYEDA_SKILL_DISABLED_PROMPT = """【EasyEDA 画板约束技能：未启用】
@@ -505,6 +571,10 @@ def build_board_context(snapshot: dict[str, Any], max_chars: int = 15000) -> str
         f"器件 {stats.get('components', 0)} | 焊盘 {stats.get('pads', 0)} | 网络 {stats.get('nets', 0)} | "
         f"走线 {stats.get('tracks', 0)} 段 / 总长 {stats.get('track_length_mm', 0)} mm | 过孔 {stats.get('vias', 0)} | "
         f"铺铜 {stats.get('pours', 0)} | DRC 违规 {drc.get('total', 0)}（状态 {drc.get('state', 'unknown')}）"
+    )
+    lines.append(
+        f"走线与铺铜明细未在此展开：修改/删除前先用 list_board_primitives（可按 net / layer / id 过滤）读取图元 id、"
+        f"毫米坐标/轮廓；铺铜修改确认后会自动重建覆铜。"
     )
     lines.append("")
 

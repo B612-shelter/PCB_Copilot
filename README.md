@@ -11,7 +11,7 @@
 
 *总览界面：内置合成演示板 LumenDrive-M1，离线演示状态。*
 
-**版本**：v0.3.14（连接中心改为左右两列：嘉立创 EDA 专业版在左、AI 模型接口在右；分析视图删除底部检查器条与截图 / 嘉立创原图入口，只保留矢量分析视图；设置页把画板约束规则与两个内置 Skill 的提示词原文（EasyEDA API Skill、lceda-pro-review）作为只读内置内容展示，另设可编辑的「我的补充约束」，AI 辅助修改只改补充部分） · **平台**：Windows 10/11 · **依赖**：Python 3.10+（标准库即可运行；导入/导出 `.xlsx` 需要 `openpyxl`，可执行 `pip install -r requirements.txt`，CSV 与已有 JSON 数据不依赖它）
+**版本**：v0.3.15（修复「同步板图」一直转圈：CLI 调用不再等待后台 Electron 子进程关闭输出管道，实测嘉立创 CLI 命令约 1 秒、真实工程同步约 3.4 秒，并修复同步成功后按钮未解除转圈；AI 副驾新增走线与铺铜的受控修改：`list_board_primitives` 查询走线/铺铜、`propose_primitive_change` 提议新增/修改/删除，确认后自动重建覆铜、校验并支持撤销） · **平台**：Windows 10/11 · **依赖**：Python 3.10+（标准库即可运行；导入/导出 `.xlsx` 需要 `openpyxl`，可执行 `pip install -r requirements.txt`，CSV 与已有 JSON 数据不依赖它）
 
 ---
 
@@ -217,6 +217,8 @@ python app.py --port 8765
 | `jlc_api_doc` | 查询 `eda.*` 扩展 API 文档（类名/方法名/关键词），确认修改接口的正确用法 | 只读 |
 | `jlc_mcp` | `action=help / discover` 查询 CLI 命令帮助；`action=call` 只允许调用只读白名单（`doc.api`、`doc.format`、`doc.external`、`session.list`、`functions`、`format.validate`、`doctor`）；`invoke` / `open` / `session.close` 等会被拒绝 | 只读 |
 | `propose_component_change` | 生成一张待确认变更卡片（不会执行） | 生成待确认 |
+| `list_board_primitives` | 读取走线（track）与铺铜（pour）的 primitive id、网络、层、毫米坐标 / 轮廓、优先级、填充方式与填充数量（v0.3.15） | 只读 |
+| `propose_primitive_change` | 生成走线 / 铺铜的新增、修改、删除待确认变更卡片（不会执行，v0.3.15） | 生成待确认 |
 
 #### 受控写入支持的操作
 
@@ -225,18 +227,20 @@ python app.py --port 8765
 | `move` | 移动器件（`x_mm`、`y_mm`，可选 `rotation`） | 坐标必须在板框范围内（相对板框包围盒左上角，X 向右、Y 向下，单位 mm，与画布悬浮提示显示一致） |
 | `set_value` | 修改器件值（`value`，如 `1uF`、`10kΩ`，1–40 个字符） | 与当前值不同；写入 `otherProperty.Value`，并在器件名不是公式时同步 `name` |
 | `set_designator` | 修改位号（`new_designator`，如 `R11`） | 字母开头，字母/数字/下划线，最长 16 个字符，且不得与现有位号重复 |
+| `add_track` / `update_track` / `delete_track` | 新增、修改、删除走线（v0.3.15）：net、layer、`x1_mm/y1_mm/x2_mm/y2_mm`、`width_mm` | 网络必须在板图网络表内；层必须为铜层；坐标在板框内；线宽 0.05–5.0 mm、长度 ≥ 0.1 mm；修改/删除需提供 `list_board_primitives` 查到的 id |
+| `add_pour` / `update_pour` / `delete_pour` | 新增、修改、删除铺铜（v0.3.15）：net、layer、`polygon_mm` 外轮廓、name、priority、fill_method、preserve_silos | 网络/铜层合法；轮廓 ≥ 3 点、≤ 64 点、面积 ≥ 0.5 mm²、不自交且位于板框内；名称唯一；修改/删除需提供 id；铺铜边框线宽受嘉立创 API 限制固定 0.2 mm，不支持自定义 |
 
 #### 一次受控修改的完整流程
 
-1. **提议**：你对 AI 说“把 R2 挪到左上角”，AI 调用 `propose_component_change` → 聊天里出现待确认卡片，板图上出现起点高亮、虚线箭头和目标 ghost 框；状态为 `待确认`。
+1. **提议**：你对 AI 说“把 R2 挪到左上角”或“把这段走线加粗 / 在右下角补一块 GND 铺铜”，AI 分别调用 `propose_component_change` 或 `propose_primitive_change` → 聊天里出现待确认卡片，板图上出现预览（器件为起点高亮、虚线箭头和目标 ghost 框；走线为青色目标线段；铺铜为轮廓前后对比）；状态为 `待确认`。
 2. **确认前**：工程文件和嘉立创编辑器都不会被修改；卡片可点「取消」（状态 → `已取消`），也可点「在板图定位」重新查看预览。
 3. **确认执行**：只有点击卡片上的「确认执行」后，工作台才会：
    1. 校验当前板图快照、挂接的嘉立创会话和工程路径仍与变更生成时一致（否则标记为 `已失效`，防止改错板）；
-   2. 把工程文件（`.eprj3`）及同级 `pcb/`、`sch/`、`panel/` 目录完整复制到 `data/backups/<变更号>_<时间戳>/`（备份失败则中止，不进编辑器修改）；
-   3. 通过 MCP `lceda-pro.call` → `invoke`，在嘉立创会话里执行 `eda.pcb_PrimitiveComponent.modify(...)`，再读取器件状态并调用 `eda.pcb_Document.save()`；
-   4. 校验修改后的坐标/角度/值/位号与目标一致，并比对 `pcb/*.epcb2` 的修改时间、大小和哈希，确认文件真正落盘（`disk_verified`）；
+   2. 若变更记录含本地工程路径，把工程文件（`.eprj3`）及同级 `pcb/`、`sch/`、`panel/` 目录完整复制到 `data/backups/<变更号>_<时间戳>/`；通过嘉立创客户端直接打开的云端 / 团队工程没有本地路径时跳过文件级备份并在结果中提示（v0.3.15）；
+   3. 通过 MCP `lceda-pro.call` → `invoke` 在嘉立创会话里执行修改：器件调用 `eda.pcb_PrimitiveComponent.modify(...)`；走线调用 `eda.pcb_PrimitiveLine.create / modify / delete`；铺铜调用 `eda.pcb_PrimitivePour.create / modify / delete` 并自动执行 `rebuildAllCopperRegions()` 重建覆铜，再调用 `eda.pcb_Document.save()`；
+   4. 校验修改后的坐标 / 线宽 / 轮廓 / 网络 / 层 / 名称等与目标一致（走线修改只发送真正变化的字段，避免 EDA 自动分段换 id；若换 id 会记录新 id 供撤销），并比对 `pcb/*.epcb2` 的修改时间、大小和哈希，确认文件真正落盘（`disk_verified`，无本地路径时跳过落盘校验）；
    5. 自动重新同步板图，状态变为 `已执行`；如果刷新失败也会保留结果并提示手动同步。
-4. **撤销**：已执行的变更可点「撤销修改」，工作台会先做一次撤销前备份（`<变更号>_undo_<时间戳>/`），按 `after → before` 反向执行同一套校验与落盘流程，状态变为 `已撤销`。
+4. **撤销**：已执行的变更可点「撤销修改」，工作台会先做一次撤销前备份（`<变更号>_undo_<时间戳>/`，无本地路径时同样跳过），按 `after → before` 反向执行同一套校验与落盘流程，状态变为 `已撤销`；撤销铺铜删除时会按原参数重建并自动重建覆铜。
 5. **失败与过期**：任何一步失败会记为 `执行失败` / `撤销失败` 并保留原因；板图变化导致前置条件不满足会记为 `已失效`。服务重启时若上次正处于执行中，会保守标记为失败并提示先同步确认。
 
 #### 变更记录与备份
@@ -247,7 +251,7 @@ python app.py --port 8765
 
 #### 关闭受控写入
 
-打开 **设置 → 嘉立创 EDA**，关闭 **「允许 AI 提议修改板图（受控写入）」**：之后 AI 的 `propose_component_change` 会被拒绝，只能做分析与只读 MCP 查询。已有的待确认变更也不能再执行。
+打开 **设置 → 嘉立创 EDA**，关闭 **「允许 AI 提议修改板图（受控写入）」**：之后 AI 的 `propose_component_change` 与 `propose_primitive_change`（走线 / 铺铜）都会被拒绝，只能做分析与只读 MCP 查询。已有的待确认变更也不能再执行。
 
 ### 内置 EasyEDA API Skill → 画板约束技能（v0.3.3 新增；v0.3.6 改为纯画板约束）
 
@@ -474,9 +478,11 @@ v0.2 为全量快照，常规双面板通常在数秒内完成。超大板（上
 
 **v0.3.14 连接页恢复左右两列、只保留分析视图、设置页改为只读内置技能与补充约束**：① 连接页外层改为 `.connect-grid.connect-grid-main` 两列，嘉立创 EDA 专业版统一卡片在左、AI 模型接口卡片在右，两块并排顶部对齐（1600×1000 左列 124–882px / 右列 898–1544px；1366×768 宽 662 / 564px，≤1100px 回退单列），JLC 卡片内部列改为单列纵向排列，最近变更队列整行放下方；② 板图工具栏只保留「分析视图」与「同步板图」，删除「嘉立创原图」切换、「截图」按钮、`#captureImg` / `#captureEmpty`、「嘉立创原图」预览与「重新截取」，后端删除 `POST /api/jlc/capture`、`GET /api/captures/<file>`、`JlcBridge.capture()`、`auto_capture` 设置与同步自动截图，`sync_board()` 不再返回 `capture_url`；③ 删除板图底部 `#inspectorBar` 与 `renderInspector()`（「点选板图上的器件 / 查看审查」提示不再显示），定位、审查统一交 AI 副驾，画布在 1600×1000 下高约 875px；④ 新增 `skills/lceda-pro-review/`，`core/ai.py` 的 `builtin_skill_sections()` 把画板约束内置规则（667 字符）、`EasyEDA API Skill` 提示词原文（20161 字符）、`lceda-pro-review` 提示词原文（4714 字符）三块内置只读文本（合计 25705 字符）与用户补充约束拼接后注入 AI；设置页用深色淡字只读文本框展示三块内置内容（带「内置 · 只读」锁标），下方「我的补充约束」可编辑并可保存 / 清空补充 / 重新载入，「AI 辅助修改」只返回补充约束修改稿不自动保存；`GET /api/skills/easyeda/constraint` 返回 `text / builtin_text / custom_text / is_custom / chars / builtin_chars / custom_chars / sections[]`，`POST` 允许空补充。实测 1600×1000 与 1366×768 连接页并排无横向溢出、无原图 / 截图残留、9 块铜区图例正常、设置页三块只读区 667 / 20161 / 4714 字符且不可编辑、保存补充后 `total=25737`、清空后 `total=25705`、AI 只返回 22 字符补充稿、控制台无报错。`APP_VERSION` 升至 `0.3.14`，`README.md`、`CHANGELOG.md` 同步更新并推送 GitHub。
 
+**v0.3.15 修复「同步板图」一直转圈并补齐走线 / 铺铜受控修改**：① 根因是 `core/jlc.py` 的 `_run` 使用 `subprocess.run(capture_output=True)` 等待管道 EOF，而嘉立创 CLI 虽然立即退出并输出 JSON，后台 Electron 子进程仍持有 stdout/stderr 写端，导致每次 CLI 调用（`session list` / `invoke` / 状态检测）都卡到超时；改为 `Popen` + 守护线程读取输出 + `proc.wait(timeout)`（超时结束进程树），实测 `session list` 约 0.97 秒、`invoke` 约 1.03 秒，真实工程「考核2」同步约 3.4 秒；同时 `static/app.js` 在同步成功后补调 `syncBoardLoadingUI()` 解除按钮 `loading / disabled`，避免同步完成后仍显示转圈。② AI 副驾此前提示“走线跟铺铜改动不在支持范围之内”，是因为提示词与工具只实现了器件级变更；本版新增 `list_board_primitives` 只读工具与 `propose_primitive_change` 受控变更工具，`core/server.py` 支持走线 / 铺铜的 add / update / delete：校验网络、铜层、板框坐标、线宽、铺铜轮廓（≥3 点且不自交、面积 ≥0.5 mm²）、名称唯一等；确认后通过 MCP 调用 `PCB_PrimitiveLine.create/modify/delete` 或 `PCB_PrimitivePour.create/modify/delete`，自动 `rebuildAllCopperRegions()` 重建覆铜并保存，再读回校验；修改走线只发送真正变化的字段避免 EDA 自动分段导致 id 丢失，若 id 变化会自动记录新 id；铺铜修改轮廓后支持撤销（撤销删除时按原参数重建并重建覆铜）；实测嘉立创 `PCB_PrimitivePour` 的 `lineWidth` 在创建与修改时都不会持久化（读回固定 0.2 mm），因此明确拒绝自定义铺铜边框线宽并在界面中如实说明；③ 变更卡片与预览：新增 6 种动作标签、目标显示为「对象 走线/铺铜 …」，「在板图定位」可飞至走线青色预览或铺铜前后轮廓对比；④ 云端 / 团队工程没有本地工程路径时不再因“无法备份”中止确认执行，改为跳过文件级备份并在结果中提示；⑤ 实测：隔离示例副本 26/26 项闭环测试通过（走线新增/线宽修改/端点移动/删除 + 撤销，铺铜新增/轮廓修改/删除 + 撤销、重建覆铜、填充数量校验），真实工程「考核2」同步 3.35 秒（41 器件 / 451 段走线 / 3 块铺铜）；模拟 AI 工具调用 UI 测试确认工具标签、变更卡片、定位预览正常，同步按钮 3.6 秒后解除转圈并提示成功，浏览器控制台无异常。`APP_VERSION` 升至 `0.3.15`，`README.md`、`CHANGELOG.md` 同步更新并推送 GitHub。
+
 **后续可以接着做**：
 
-1. 更多受控写入动作（如批量改位号、替换封装/器件、添加或修改走线）与更细的权限白名单；
+1. 更多受控写入动作（如批量改位号、替换封装/器件、增删器件 / 焊盘、层叠设置）与更细的权限白名单；
 2. 更丰富的规则预检（线宽/间距/丝印/孔径/拼板）与自定义规则；
 3. 库存工作区与板图 BOM 直接联动（例如把当前板图的 BOM 一键导入核对清单、按位号查看库存状态）；
 4. 在线嘉立创云端工程支持；
