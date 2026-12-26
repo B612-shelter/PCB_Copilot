@@ -146,8 +146,6 @@
       msgSeq: 0,
       toolSeq: 0,
       thinkOpen: {},
-      quickPrompts: [],
-      promptSeq: 0,
       netQuery: '',
       layers: { 1: true, 2: true, silk: true, outline: true, drc: true },
       hiddenPours: {},
@@ -1566,7 +1564,6 @@
     renderAllViews();
     renderBoardSide();
     renderAiChrome();
-    renderWelcome();
     updateCanvasChrome();
     updateTopbar();
     onProjectMaybeChanged();
@@ -1588,7 +1585,6 @@
     renderAiChrome();
     updateCanvasChrome();
     updateTopbar();
-    renderWelcome();
     onProjectMaybeChanged();
   }
 
@@ -3073,35 +3069,7 @@ function constraintState() {
     const list = $('#chatList');
     if (list) list.innerHTML = '';
     loadChatProject(key);
-    renderWelcome();
     renderAiChrome();
-  }
-
-  // ========================================================================
-  // AI 欢迎卡片
-  // ========================================================================
-  function renderWelcome() {
-    const root = $('#chatWelcome');
-    if (!root) return;
-    const snap = getSnap();
-    if (!snap) { root.innerHTML = ''; return; }
-    const stats = snap.stats || {};
-    const src = sourceInfo();
-    const comps = snap.components || [];
-    const target = comps.find((c) => /^U3$/i.test(c.designator || '')) || comps.find((c) => /^U\d+/i.test(c.designator || '')) || comps[0];
-    const explainPrompt = target ? `请解释 ${target.designator} 的作用、焊盘网络连接和布局注意事项。` : PROMPTS.review;
-    const srcText = snap.source === 'demo' ? '内置演示板 · 合成数据' : (isLocalSnapshot(snap) ? `本地工程 · 离线只读（${String(snap.local_format || '本地工程').toUpperCase()}）` : (getState().stale ? '上次同步缓存' : '嘉立创 EDA 实时同步'));
-    root.innerHTML = `<div class="welcome-card">
-      <div class="welcome-kicker">PCB COPILOT · COPILOT READY</div>
-      <div class="welcome-title">你好，我是你的板图 AI 副驾</div>
-      <div class="welcome-text">已载入 <strong>${esc(snap.board || '当前板图')}</strong>（${esc(srcText)}）：${stats.components ?? 0} 个器件、${stats.nets ?? 0} 个网络、${stats.tracks ?? 0} 段走线。你可以让我审查整板、追踪网络或解释任意器件，也可以直接说「定位 R2」让我帮你定位并高亮器件——我会先选中、高亮，再给出结论。</div>
-      <div class="suggest-grid">
-        <button type="button" class="suggest-btn" data-prompt="${esc(PROMPTS.review)}"><b>${icon('review')}审查这块板</b><span>DRC + 预检，按优先级给建议</span></button>
-        <button type="button" class="suggest-btn" data-prompt="${esc(explainPrompt)}"><b>${icon('cpu')}解释 ${esc(target ? target.designator : '器件')}</b><span>功能、网络连接与布局要点</span></button>
-        <button type="button" class="suggest-btn" data-prompt="${esc(PROMPTS.power)}"><b>${icon('bolt')}检查电源与地</b><span>走线宽度 · 回流 · 去耦</span></button>
-        <button type="button" class="suggest-btn" data-prompt="${esc(PROMPTS.conn)}"><b>${icon('route')}找出未连接</b><span>DRC 未连接与单点网络</span></button>
-      </div>
-    </div>`;
   }
 
   // ========================================================================
@@ -3686,25 +3654,7 @@ function constraintState() {
         btn.disabled = !(input && input.value.trim());
       }
     }
-    $$('#quickPrompts .quick-chip').forEach((b) => {
-      b.disabled = streaming || b.dataset.disabled === '1';
-    });
-  }
-
-  function renderQuickPrompts() {
-    const box = $('#quickPrompts');
-    if (!box) return;
-    const sel = getComp(getState().selected_component);
-    const items = [
-      { label: '全面审查', prompt: PROMPTS.review, icon: 'review' },
-      { label: '电源与地', prompt: PROMPTS.power, icon: 'bolt' },
-      { label: '未连接网络', prompt: PROMPTS.conn, icon: 'route' },
-      sel ? { label: `解读 ${sel.designator}`, prompt: `请解释 ${sel.designator} 的作用、焊盘网络连接和布局注意事项。`, icon: 'cpu' }
-        : { label: '解释选中器件', prompt: '', icon: 'cpu', disabled: true, title: '先在板图中点选一个器件' },
-    ];
-    S.ui.quickPrompts = items;
-    box.innerHTML = items.map((it, i) => `<button type="button" class="quick-chip" data-quick="${i}" ${it.disabled ? 'data-disabled="1" disabled' : ''} title="${esc(it.disabled ? (it.title || '') : it.label)}">${icon(it.icon)}${esc(it.label)}</button>`).join('');
-  }
+    }
 
   function renderAiChrome() {
     const snap = getSnap();
@@ -3724,7 +3674,6 @@ function constraintState() {
     if (banner) banner.classList.toggle('hidden', cfg);
     const ctx = $('#ctxChip');
     if (ctx) ctx.textContent = `上下文：${sel ? '整板 + ' + sel.designator : '整板'}`;
-    renderQuickPrompts();
     syncComposer();
   }
 
@@ -6121,12 +6070,6 @@ function constraintState() {
       const v = input ? input.value.trim() : '';
       if (v) sendChat(v);
     });
-    $('#quickPrompts')?.addEventListener('click', (e) => {
-      const b = e.target.closest('[data-quick]');
-      if (!b || b.disabled) return;
-      const item = S.ui.quickPrompts[Number(b.dataset.quick)];
-      if (item && item.prompt) sendChat(item.prompt);
-    });
     const aiBox = $('#aiMessages');
     aiBox?.addEventListener('click', (e) => {
       const pb = e.target.closest('[data-prompt]');
@@ -6407,10 +6350,9 @@ function constraintState() {
       setChanges(data.changes || []);
       if (data.inventory) S.inventory = data.inventory;
       const aiBoxEl = $('#aiMessages');
-      if (aiBoxEl) aiBoxEl.innerHTML = '<div id="chatWelcome"></div><div id="chatList"></div>';
+      if (aiBoxEl) aiBoxEl.innerHTML = '<div id="chatList"></div>';
       S.viewer.state = S.board.state;
       S.viewer.setSnapshot(S.board.snapshot, { fit: false });
-      renderWelcome();
       const initHistory = data.ai_history && typeof data.ai_history === 'object' ? data.ai_history : null;
       const initChatKey = (initHistory && initHistory.project_key) || chatProjectKeyNow();
       S.ui.chatProjectKey = initChatKey;

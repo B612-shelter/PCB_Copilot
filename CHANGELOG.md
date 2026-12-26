@@ -4,6 +4,14 @@
 > 仓库：https://github.com/B612-shelter/PCB_Copilot
 > 本文件按版本持续记录迭代内容，配合 GitHub 提交历史作为连续开发记录。
 
+## 2026-12-26 · v0.3.22 — AI 副驾精简为纯对话界面：删除欢迎卡片、示例问题与快捷指令条
+
+- **需求背景**：用户希望 AI 副驾只保留「对话区域 + 输入框」，删除顶部「你好，我是你的板图 AI 副驾」欢迎卡片及其四条示例按钮（审查这块板 / 解释 U3 / 检查电源与地 / 找出未连接），同时删除输入框上方的快捷指令条（全面审查 / 电源与地 / 未连接网络 / 解释选中器件），让副驾像正常聊天窗口一样干净。
+- **前端（`static/app.js`）**：删除 `renderWelcome()` 及 `boot()` / `afterSnapshotChange()` / `applyBoardPayload()` / 切换工程时的调用；删除 `#chatWelcome` 容器与 `.welcome-card` / `.suggest-grid` 渲染；删除 `renderQuickPrompts()`、`#quickPrompts` 点击监听与 `S.ui.quickPrompts` / `promptSeq` 状态；`renderAiChrome()` 只保留上下文摘要、模型徽标与发送按钮状态同步；`boot()` 仅初始化 `#chatList`。
+- **模板与样式（`static/index.html` / `static/app.css`）**：删除 `#quickPrompts` 快捷条容器，输入框占位改为中性文案「输入问题，向 AI 副驾提问…」；清理 `.welcome-*`、`.suggest-*`、`.quick-prompts` / `.quick-chip` 及窄屏隐藏规则等无用样式。
+- **保留内容**：AI 副驾标题栏、上下文摘要、模型徽标、画板约束开关、对话记录区（按工程恢复历史消息、思考块、工具卡片、变更卡片）与底部输入框 / 停止按钮；总览页的「AI 快捷指令」卡片与审查页快捷入口不变。
+- **实测**：无头 Chrome（1600×1000 / 1366×768）下 `#chatWelcome`、`#quickPrompts`、`.welcome-card`、`.quick-chip`、`.suggest-btn` 均不存在；`#aiPanel` 文本不含「你好，我是你的板图 AI 副驾 / 审查这块板 / 解释 U3 / 检查电源与地 / 找出未连接 / 全面审查 / 电源与地 / 未连接网络 / 解释选中器件」；输入框输入后发送按钮启用、清空后禁用；对话区 1600×1000 高 746px、1366×768 高 514px，输入区固定底部；控制台 `errors=[]`。`APP_VERSION` 升至 `0.3.22`，`README.md`、`CHANGELOG.md` 同步更新并推送 GitHub。
+
 ## 2026-12-26 · v0.3.21 — 离线打开本地 `.eprj3` / `.eprj2` 工程，不连接嘉立创也能看板图、用只读 AI 分析
 
 - **需求背景**：用户希望工作台能自己读懂嘉立创工程文件，不启动、不连接嘉立创 EDA 也能「一键离线使用」——直接看到 PCB 板图、器件、焊盘、网络、走线、过孔、铺铜分铜区，并继续使用工作台分析视图与只读 AI 工具。

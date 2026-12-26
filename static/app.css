@@ -710,26 +710,8 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .msg-error .err-detail { font: 400 10.5px/1.55 var(--mono); color: #b58b93; margin-top: 5px; word-break: break-all; }
 .msg-error button { margin-top: 7px; }
 
-/* 欢迎消息 */
-.welcome-card { border: 1px solid rgba(255, 159, 67, 0.2); background: linear-gradient(155deg, rgba(255, 159, 67, 0.085), rgba(13, 22, 39, 0.6) 55%, rgba(45, 212, 191, 0.05)); border-radius: 13px; padding: 11px 12px; margin-bottom: 10px; }
-.welcome-kicker { font: 700 9.5px var(--mono); letter-spacing: 1.4px; color: var(--copper); margin-bottom: 5px; }
-.welcome-title { font-size: 13.5px; font-weight: 680; color: #fff4e6; margin-bottom: 4px; }
-.welcome-text { font-size: 12.3px; color: #b7c6dc; line-height: 1.68; }
-.suggest-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 9px; }
-.suggest-btn { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 9px; border-radius: 9px; border: 1px solid var(--line); background: rgba(8, 14, 26, 0.62); text-align: left; transition: all 0.15s; }
-.suggest-btn:hover { border-color: rgba(255, 159, 67, 0.45); background: rgba(255, 159, 67, 0.08); transform: translateY(-1px); }
-.suggest-btn b { font-size: 11.8px; font-weight: 650; color: #edf3fd; display: flex; align-items: center; gap: 5px; }
-.suggest-btn b .ic { width: 12px; height: 12px; color: var(--copper-2); }
-.suggest-btn span { font-size: 10.5px; color: #7e90ac; }
-
 /* 输入区（固定在对话记录下方） */
 .ai-composer { flex-shrink: 0; padding: 9px 11px 8px; border-top: 1px solid var(--line); background: linear-gradient(180deg, rgba(10, 17, 31, 0.82), rgba(10, 17, 31, 0.58)); box-shadow: 0 -10px 22px rgba(4, 9, 18, 0.26); }
-.quick-prompts { display: flex; flex-wrap: nowrap; gap: 5px; margin-bottom: 7px; overflow-x: auto; scrollbar-width: none; }
-.quick-prompts::-webkit-scrollbar { display: none; }
-.quick-chip { display: inline-flex; align-items: center; gap: 4px; height: 25px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--line); background: rgba(17, 27, 46, 0.76); color: #b4c3da; font-size: 11px; transition: all 0.14s; white-space: nowrap; flex-shrink: 0; }
-.quick-chip:hover:not(:disabled) { border-color: rgba(255, 159, 67, 0.45); color: #ffd0a0; background: var(--copper-soft); }
-.quick-chip:disabled { opacity: 0.4; cursor: not-allowed; }
-.quick-chip .ic { width: 11px; height: 11px; color: var(--copper-2); }
 .composer-box { display: flex; align-items: flex-end; gap: 7px; padding: 7px 7px 7px 11px; border-radius: 13px; border: 1px solid rgba(148, 163, 184, 0.2); background: #0d172a; transition: border-color 0.16s, box-shadow 0.16s; }
 .composer-box:focus-within { border-color: rgba(255, 159, 67, 0.55); box-shadow: 0 0 0 3px rgba(255, 159, 67, 0.1); }
 .composer-box textarea { flex: 1; min-width: 0; min-height: 23px; max-height: 120px; resize: none; border: none; outline: none; background: transparent; color: #edf3fd; font-size: 12.8px; line-height: 1.6; padding: 3px 0; }
@@ -1038,7 +1020,6 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
   .bh-art { display: none; }
   .bh-top { grid-template-columns: 1fr; }
   .connect-steps { grid-template-columns: 1fr; }
-  .quick-prompts .quick-chip:nth-child(n+5) { display: none; }
   .canvas-hud { font-size: 9.5px; gap: 6px; }
   .insp-value { max-width: 130px; }
   .insp-net-label { display: none; }
