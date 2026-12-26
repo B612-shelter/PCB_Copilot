@@ -3530,26 +3530,42 @@ function constraintState() {
       if (res.mcp) S.jlc = { ...S.jlc, mcp: res.mcp };
       if (!res.ok) throw new Error((res.error && res.error.message) || '连接嘉立创失败');
       // 统一连接：启动 MCP 后自动挂接一个运行中的嘉立创会话（优先窗口会话）
-      try {
-        const st = await apiGet('/api/jlc/status');
-        if (st && st.ok !== false) {
-          const { ok, ...rest } = st;
-          S.jlc = { ...S.jlc, ...rest };
+      // CLI 偶尔会被嘉立创 Electron 壳拖慢，状态查询失败时自动重试一次，避免误报“没有运行中的会话”
+      let st = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          st = await apiGet('/api/jlc/status');
+          if (st && st.ok !== false && ((st.sessions || []).length || !st.error)) break;
+        } catch (e) { st = null; }
+        if (attempt === 0) await new Promise((r) => setTimeout(r, 450));
+      }
+      let cliError = '';
+      if (st && st.ok !== false) {
+        const { ok, ...rest } = st;
+        cliError = rest.error || '';
+        // 状态查询临时失败时保留上一次已知会话列表，避免把已打开的嘉立创误判为未打开
+        if (cliError && !(rest.sessions || []).length && (S.jlc.sessions || []).length) {
+          rest.sessions = S.jlc.sessions;
         }
-      } catch (e) { /* 状态刷新失败时仍继续尝试挂接已知会话 */ }
+        S.jlc = { ...S.jlc, ...rest };
+      }
       if (!S.jlc.attached_session && (S.jlc.sessions || []).length) {
         const list = S.jlc.sessions || [];
         const target = list.find((s) => !s.headless) || list[0];
         try {
           const att = await apiPost('/api/jlc/attach', { session_id: target.session_id });
           if (att && att.ok && att.jlc) S.jlc = { ...S.jlc, ...att.jlc };
-        } catch (e) { /* 挂接失败时下方统一提示 */ }
+        } catch (e) {
+          if (!cliError) cliError = (e.payload && e.payload.error && e.payload.error.message) || e.message || '';
+        }
       }
       updateTopbar();
       if (S.jlc.connected) {
         toast('已连接嘉立创，请到板图工作区点击「同步板图」更新板图。', 'success', 4200);
+      } else if (cliError) {
+        toast('连接嘉立创失败：' + cliError + '，请稍后重试。', 'error', 6200);
       } else {
-        toast('已启动嘉立创连接，但还没有运行中的嘉立创会话；请点「启动嘉立创 EDA」或打开工程后再点「连接嘉立创」。', 'warn', 5200);
+        toast('没有检测到运行中的嘉立创 EDA 会话；请确认嘉立创 EDA 已打开工程，稍等 2 秒后再点「连接嘉立创」。', 'warn', 5600);
       }
     } catch (err) {
       toast('连接嘉立创失败：' + ((err.payload && err.payload.error && err.payload.error.message) || err.message || String(err)), 'error', 6000);
@@ -3734,8 +3750,9 @@ function constraintState() {
     if (!S.jlc.attached_session) {
       const alive = S.jlc.sessions || [];
       if (alive.length) {
+        const target = alive.find((s) => !s.headless) || alive[0];
         try {
-          const att = await apiPost('/api/jlc/attach', { session_id: alive[0].session_id });
+          const att = await apiPost('/api/jlc/attach', { session_id: target.session_id });
           if (att && att.ok) S.jlc = { ...S.jlc, ...att.jlc };
         } catch (e) { /* ignore */ }
       }

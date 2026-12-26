@@ -261,8 +261,9 @@ class AppContext:
         alive, exe, error = self._alive_sessions()
         with self.lock:
             attached = self.attached_session
-            if attached:
-                # 确认仍存活
+            if attached and not error:
+                # 仅在 CLI 正常返回会话列表时确认存活；CLI 临时超时/失败不清空已挂接会话，
+                # 否则页面 15 秒轮询遇到一次抖动就会把“已连接”误判成“未连接”。
                 current = next((s for s in alive if s["session_id"] == attached.get("session_id")), None)
                 if current is None:
                     attached = None

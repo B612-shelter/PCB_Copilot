@@ -36,6 +36,28 @@ class JlcError(Exception):
         self.detail = detail
 
 
+def _is_complete_json_output(text: str) -> bool:
+    """判断 CLI 输出是否已经包含完整 JSON（用于提前结束等待，避免 Electron 壳进程不退出拖到超时）。"""
+    s = (text or "").strip()
+    if not s or s[0] not in "[{":
+        return False
+    try:
+        json.loads(s)
+        return True
+    except Exception:
+        pass
+    # 容错：标准输出里混有其它日志行时，检查最后一行是否为完整 JSON
+    for line in reversed(s.splitlines()):
+        line = line.strip()
+        if line.startswith("{") or line.startswith("["):
+            try:
+                json.loads(line)
+                return True
+            except Exception:
+                return False
+    return False
+
+
 def _decode_json(stdout: str) -> Any:
     text = (stdout or "").strip()
     if not text:
@@ -81,6 +103,7 @@ class JlcBridge:
         self.project_dirs = list(project_dirs or [])
         self._version_cache: str | None = None
         self._version_lock = threading.Lock()
+        self._cli_lock = threading.RLock()
         self._tmp_seq = 0
         self._tmp_lock = threading.Lock()
 
@@ -126,6 +149,11 @@ class JlcBridge:
             pass
 
     def _run(self, args: list[str], timeout: float = 25.0) -> subprocess.CompletedProcess:
+        # 状态轮询与点击「连接嘉立创」可能同时触发 CLI，串行化避免多个 lceda-pro 命令行实例互相争用
+        with self._cli_lock:
+            return self._run_inner(args, timeout=timeout)
+
+    def _run_inner(self, args: list[str], timeout: float = 25.0) -> subprocess.CompletedProcess:
         exe = self.resolve_exe()
         if not exe:
             raise JlcError("没有找到嘉立创 EDA 专业版（lceda-pro.exe），请在连接中心设置安装路径。", "NOT_INSTALLED")
@@ -164,8 +192,21 @@ class JlcBridge:
         t_out.start()
         t_err.start()
 
+        # lceda-pro 是 Electron 壳：既可能「命令行进程已退出但后台子进程还占着 stdout/stderr 管道」，
+        # 也可能「JSON 已经完整输出，但命令行壳进程迟迟不退出」。因此同时监听进程退出与完整 JSON：
+        # 只要读到完整 JSON 就立即结束等待并清理残留子进程，不再把已经成功的调用误判成超时。
+        deadline = time.time() + timeout
+        json_ready = False
         try:
-            returncode = proc.wait(timeout=timeout)
+            while True:
+                if proc.poll() is not None:
+                    break
+                if out_chunks and _is_complete_json_output("".join(out_chunks)):
+                    json_ready = True
+                    break
+                if time.time() >= deadline:
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                time.sleep(0.04)
         except subprocess.TimeoutExpired as ex:
             self._kill_tree(proc)
             try:
@@ -177,10 +218,17 @@ class JlcBridge:
             self._kill_tree(proc)
             raise JlcError(f"嘉立创 EDA CLI 调用失败：{ex}", "CLI_FAILED") from ex
 
-        # lceda-pro 是 Electron 壳：命令行进程退出后，后台子进程可能仍持有 stdout/stderr 写端，
-        # 等待管道 EOF 会一直卡到 timeout（即使 JSON 早已输出完）。这里只等进程退出，再给读取线程
-        # 一个很短的排空窗口，然后直接关闭管道并返回已收到的内容。
-        deadline = time.time() + 1.0
+        if json_ready and proc.poll() is None:
+            # JSON 已完整拿到，但壳进程还挂着：结束它自己的进程树即可，不碰用户正在使用的嘉立创主窗口
+            self._kill_tree(proc)
+            try:
+                proc.wait(timeout=1.0)
+            except Exception:
+                pass
+
+        returncode = proc.returncode if proc.returncode is not None else 0
+        drain = 0.15 if json_ready else 0.8
+        deadline = time.time() + drain
         for t in (t_out, t_err):
             remain = max(0.0, deadline - time.time())
             if remain > 0:

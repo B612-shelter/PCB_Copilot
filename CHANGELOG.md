@@ -4,6 +4,14 @@
 > 仓库：https://github.com/B612-shelter/PCB_Copilot
 > 本文件按版本持续记录迭代内容，配合 GitHub 提交历史作为连续开发记录。
 
+## 2026-12-26 · v0.3.16 — 修复已打开嘉立创仍提示“没有运行中的会话”/状态轮询误判断开
+
+- **根因（`core/jlc.py` / `core/server.py`）**：嘉立创 CLI 的 Electron 壳有时已经完整输出 JSON 却迟迟不退出，旧 `_run()` 仍等 `proc.poll()` / `proc.wait()` 到 10 秒超时并丢弃已收到的输出，导致 `session list` 报超时、`/api/jlc/status` 返回 `sessions=[]`；连接页每 15 秒的状态轮询与点击「连接嘉立创」还会并发启动多个 `lceda-pro` 命令行实例；`jlc_status()` 又会在 CLI 临时失败时把 `attached_session` 清空，于是刚连上的会话被误判断开，再点「连接嘉立创」就提示没有运行中的会话。
+- **CLI 调用修复（`core/jlc.py`）**：新增 `_is_complete_json_output()`；`_run()` 改为同时监听“进程退出”和“stdout 出现完整 JSON”，只要完整 JSON 已到达就立即结束等待，若壳进程仍挂着则用 `_kill_tree()` 只结束该 CLI 进程树（不碰用户嘉立创主窗口）；新增 `_cli_lock` 让所有 CLI 调用（状态轮询、连接挂接、同步、MCP invoke）串行执行，避免并发争用。
+- **状态保持（`core/server.py`）**：`jlc_status()` 仅在 CLI 正常返回会话列表时才清理不在列表中的挂接会话；CLI 临时超时/失败时保留已挂接会话，不再把“已连接”抖动成“未连接”。
+- **连接按钮（`static/app.js`）**：`connectJlc()` 的 `/api/jlc/status` 失败时自动重试一次（间隔 450ms），临时失败时保留上次已知 `sessions`，并优先挂接 `!headless` 的窗口会话；失败 toast 区分实际 CLI 错误与确实没有会话；`syncBoard()` 的自动挂接同样优先窗口会话。
+- **实测**：停止 MCP 并断开连接后按「连接嘉立创」流程重新挂接「考核2」成功（MCP 启动约 1.25 秒、状态查询约 1 秒、挂接约 1.7 秒）；伪造“打印完整 JSON 后继续挂住 30 秒”的 CLI 进程，`_run()` 0.58 秒返回；4 个并发 `session_list` 调用串行化后均成功，只看到 1 个真实窗口会话「考核2」；清理了旧服务残留的 3030 端口 MCP 进程与 3 个测试 headless 会话。`APP_VERSION` 升至 `0.3.16`，`README.md`、`CHANGELOG.md` 同步更新并推送 GitHub。
+
 ## 2026-12-26 · v0.3.15 — 修复「同步板图」一直转圈；AI 副驾支持走线 / 铺铜受控修改（新增、修改、删除 + 撤销）
 
 - **同步转圈根因（`core/jlc.py`）**：点击「同步板图」后前端调用 `/api/jlc/status` → `session list` 与 `/api/jlc/sync` → `invoke`，而 `JlcBridge._run()` 使用 `subprocess.run(capture_output=True)` 会一直等 stdout/stderr 管道 EOF；嘉立创 CLI 本身立即退出并输出完整 JSON，但后台 Electron 子进程继承了管道写端，导致 Python 阻塞到超时（15s 以上），前端看起来一直转圈。新增 `_kill_tree(proc)` 与基于 `Popen` + 守护读取线程的新 `_run()`：只等待 CLI 进程退出（超时用 `taskkill /T /F` 结束进程树），再等约 1 秒读完输出并关闭管道。实测 `session list` 约 0.97s、`invoke` 约 1.03s；真实工程「考核2」同步 3.35s（41 器件 / 451 段走线 / 3 块铺铜）。
