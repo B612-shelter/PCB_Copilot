@@ -11,7 +11,7 @@
 
 *总览界面：内置合成演示板 LumenDrive-M1，离线演示状态。*
 
-**版本**：v0.3.19（AI 副驾按嘉立创工程独立保存对话上下文，刷新页面或切换工程不丢、不串；单次提问的工具调用轮次上限从 4 轮提升到 10 轮） · **平台**：Windows 10/11 · **依赖**：Python 3.10+（标准库即可运行；导入/导出 `.xlsx` 需要 `openpyxl`，可执行 `pip install -r requirements.txt`，CSV 与已有 JSON 数据不依赖它）
+**版本**：v0.3.20（AI 副驾可直接读取过孔网络 / 坐标 / 外径 / 孔径，并通过受控变更新增、修改、删除过孔，不再要求用户手动框选；v0.3.19 起支持按工程记忆对话上下文、单次提问工具调用上限 10 轮） · **平台**：Windows 10/11 · **依赖**：Python 3.10+（标准库即可运行；导入/导出 `.xlsx` 需要 `openpyxl`，可执行 `pip install -r requirements.txt`，CSV 与已有 JSON 数据不依赖它）
 
 ---
 
@@ -76,7 +76,7 @@ python app.py --port 8765
 ### AI 副驾
 
 - **流式回答**：逐字输出；推理模型（如 `deepseek-reasoner`）的思考过程会折叠显示在“思考”块里。
-- **工具调用**：AI 不只是聊天，它能调用工作台里的真实能力——选中器件、高亮网络、清除高亮、运行 DRC、查询器件详情、查询嘉立创 API 文档、通过 MCP 调用只读命令，并在回答里显示工具执行结果标签（例如“DRC 完成：发现 15 项违规”）。**v0.3.19 起单次提问内最多可连续调用 10 轮工具**（旧版 4 轮就会提示“工具调用次数已达上限”），足够完成“查网络 → 读图元 → 提议走线/铺铜修改 → 复核”这类多步改板。
+- **工具调用**：AI 不只是聊天，它能调用工作台里的真实能力——选中器件、高亮网络、清除高亮、运行 DRC、查询器件详情、查询嘉立创 API 文档、通过 MCP 调用只读命令，并在回答里显示工具执行结果标签（例如“DRC 完成：发现 15 项违规”）。**v0.3.19 起单次提问内最多可连续调用 10 轮工具**（旧版 4 轮就会提示“工具调用次数已达上限”），足够完成“查网络 → 读图元 → 提议走线/铺铜/过孔修改 → 复核”这类多步改板。
 - **工程级上下文记忆（v0.3.19）**：每个工程按板图 `pcb_uuid`（无 UUID 时退化为本地工程路径 / 工程标题）生成独立上下文键，对话记录、思考摘要、工具卡片与关联的变更卡片保存在 `data/ai_history.json`；刷新页面、重开工作台或切换工程后自动恢复各自工程的对话，不同工程之间互不串上下文；每次发送最近 30 条消息（后端保留最近 32 条 / 约 16 轮）给 AI，刷新后不用重新查板、重新解释。
 - **待确认变更卡片**：当你让 AI 改板（如“把 R2 往上挪 5mm”“C2 换成 1uF”“R1 改名为 R11”）时，AI 会调用 `propose_component_change` 生成一张变更卡片，列出修改理由、修改前后对比（如 `(7.34, 19.22) mm → (25.00, 15.00) mm`）和目标工程；同时板图上会显示原位置高亮、虚线箭头与目标 ghost 框。**在你点击「确认执行」前，板图与工程文件不会有任何改动。**
 - **快捷指令**：全面审查这块板、检查电源与地网络、找出未连接与单点网络、生成 BOM 摘要、解释当前选中器件等。
@@ -218,8 +218,8 @@ python app.py --port 8765
 | `jlc_api_doc` | 查询 `eda.*` 扩展 API 文档（类名/方法名/关键词），确认修改接口的正确用法 | 只读 |
 | `jlc_mcp` | `action=help / discover` 查询 CLI 命令帮助；`action=call` 只允许调用只读白名单（`doc.api`、`doc.format`、`doc.external`、`session.list`、`functions`、`format.validate`、`doctor`）；`invoke` / `open` / `session.close` 等会被拒绝 | 只读 |
 | `propose_component_change` | 生成一张待确认变更卡片（不会执行） | 生成待确认 |
-| `list_board_primitives` | 读取走线（track）与铺铜（pour）的 primitive id、网络、层、毫米坐标 / 轮廓、优先级、填充方式与填充数量（v0.3.15） | 只读 |
-| `propose_primitive_change` | 生成走线 / 铺铜的新增、修改、删除待确认变更卡片（不会执行，v0.3.15） | 生成待确认 |
+| `list_board_primitives` | 读取走线（track）、铺铜（pour）与过孔（via）的 primitive id、网络、层、毫米坐标 / 轮廓 / 外径 / 孔径（v0.3.15；过孔读取 v0.3.20） | 只读 |
+| `propose_primitive_change` | 生成走线 / 铺铜 / 过孔的新增、修改、删除待确认变更卡片（不会执行，v0.3.15；过孔 v0.3.20） | 生成待确认 |
 
 #### 受控写入支持的操作
 
@@ -230,15 +230,16 @@ python app.py --port 8765
 | `set_designator` | 修改位号（`new_designator`，如 `R11`） | 字母开头，字母/数字/下划线，最长 16 个字符，且不得与现有位号重复 |
 | `add_track` / `update_track` / `delete_track` | 新增、修改、删除走线（v0.3.15）：net、layer、`x1_mm/y1_mm/x2_mm/y2_mm`、`width_mm` | 网络必须在板图网络表内；层必须为铜层；坐标在板框内；线宽 0.05–5.0 mm、长度 ≥ 0.1 mm；修改/删除需提供 `list_board_primitives` 查到的 id |
 | `add_pour` / `update_pour` / `delete_pour` | 新增、修改、删除铺铜（v0.3.15）：net、layer、`polygon_mm` 外轮廓、name、priority、fill_method、preserve_silos | 网络/铜层合法；轮廓 ≥ 3 点、≤ 64 点、面积 ≥ 0.5 mm²、不自交且位于板框内；名称唯一；修改/删除需提供 id；铺铜边框线宽受嘉立创 API 限制固定 0.2 mm，不支持自定义 |
+| `add_via` / `update_via` / `delete_via` | 新增、修改、删除过孔（v0.3.20）：net、`x_mm/y_mm`、`diameter_mm`、`hole_mm`（贯通顶层到底层，无 layer） | 网络必须在板图网络表内；坐标在板框内；外径 0.2–5.0 mm、孔径 0.1–4.0 mm 且至少比外径小 0.05 mm；修改/删除需提供 `list_board_primitives` 查到的 id |
 
 #### 一次受控修改的完整流程
 
-1. **提议**：你对 AI 说“把 R2 挪到左上角”或“把这段走线加粗 / 在右下角补一块 GND 铺铜”，AI 分别调用 `propose_component_change` 或 `propose_primitive_change` → 聊天里出现待确认卡片，板图上出现预览（器件为起点高亮、虚线箭头和目标 ghost 框；走线为青色目标线段；铺铜为轮廓前后对比）；状态为 `待确认`。
+1. **提议**：你对 AI 说“把 R2 挪到左上角”或“把这段走线加粗 / 在右下角补一块 GND 铺铜 / 删掉这个悬空过孔”，AI 分别调用 `propose_component_change` 或 `propose_primitive_change` → 聊天里出现待确认卡片，板图上出现预览（器件为起点高亮、虚线箭头和目标 ghost 框；走线为青色目标线段；铺铜为轮廓前后对比；过孔为前后圆环与钻孔对比）；状态为 `待确认`。
 2. **确认前**：工程文件和嘉立创编辑器都不会被修改；卡片可点「取消」（状态 → `已取消`），也可点「在板图定位」重新查看预览。
 3. **确认执行**：只有点击卡片上的「确认执行」后，工作台才会：
    1. 校验当前板图快照、挂接的嘉立创会话和工程路径仍与变更生成时一致（否则标记为 `已失效`，防止改错板）；
    2. 若变更记录含本地工程路径，把工程文件（`.eprj3`）及同级 `pcb/`、`sch/`、`panel/` 目录完整复制到 `data/backups/<变更号>_<时间戳>/`；通过嘉立创客户端直接打开的云端 / 团队工程没有本地路径时跳过文件级备份并在结果中提示（v0.3.15）；
-   3. 通过 MCP `lceda-pro.call` → `invoke` 在嘉立创会话里执行修改：器件调用 `eda.pcb_PrimitiveComponent.modify(...)`；走线调用 `eda.pcb_PrimitiveLine.create / modify / delete`；铺铜调用 `eda.pcb_PrimitivePour.create / modify / delete` 并自动执行 `rebuildAllCopperRegions()` 重建覆铜，再调用 `eda.pcb_Document.save()`；
+   3. 通过 MCP `lceda-pro.call` → `invoke` 在嘉立创会话里执行修改：器件调用 `eda.pcb_PrimitiveComponent.modify(...)`；走线调用 `eda.pcb_PrimitiveLine.create / modify / delete`；铺铜调用 `eda.pcb_PrimitivePour.create / modify / delete` 并自动执行 `rebuildAllCopperRegions()` 重建覆铜；过孔调用 `eda.pcb_PrimitiveVia.create / modify / delete`；最后调用 `eda.pcb_Document.save()`；
    4. 校验修改后的坐标 / 线宽 / 轮廓 / 网络 / 层 / 名称等与目标一致（走线修改只发送真正变化的字段，避免 EDA 自动分段换 id；若换 id 会记录新 id 供撤销），并比对 `pcb/*.epcb2` 的修改时间、大小和哈希，确认文件真正落盘（`disk_verified`，无本地路径时跳过落盘校验）；
    5. 自动重新同步板图，状态变为 `已执行`；如果刷新失败也会保留结果并提示手动同步。
 4. **撤销**：已执行的变更可点「撤销修改」，工作台会先做一次撤销前备份（`<变更号>_undo_<时间戳>/`，无本地路径时同样跳过），按 `after → before` 反向执行同一套校验与落盘流程，状态变为 `已撤销`；撤销铺铜删除时会按原参数重建并自动重建覆铜。
@@ -252,7 +253,7 @@ python app.py --port 8765
 
 #### 关闭受控写入
 
-打开 **设置 → 嘉立创 EDA**，关闭 **「允许 AI 提议修改板图（受控写入）」**：之后 AI 的 `propose_component_change` 与 `propose_primitive_change`（走线 / 铺铜）都会被拒绝，只能做分析与只读 MCP 查询。已有的待确认变更也不能再执行。
+打开 **设置 → 嘉立创 EDA**，关闭 **「允许 AI 提议修改板图（受控写入）」**：之后 AI 的 `propose_component_change` 与 `propose_primitive_change`（走线 / 铺铜 / 过孔）都会被拒绝，只能做分析与只读 MCP 查询。已有的待确认变更也不能再执行。
 
 ### 内置 EasyEDA API Skill → 画板约束技能（v0.3.3 新增；v0.3.6 改为纯画板约束）
 
@@ -491,6 +492,8 @@ v0.2 为全量快照，常规双面板通常在数秒内完成。超大板（上
 **v0.3.18 修复云端 / 团队工程修改卡片误报“未检测到工程文件落盘变化”**：① 根因：云端 / 团队工程（如「考核2」）没有本地 `project_path`，执行修改时 `fp_before` 为空、`_wait_disk_change()` 返回 `False`，确认 / 撤销结果里仍写入 `disk_verified: false`；服务端 `out["warning"]` 虽然只在 `fp_before` 非空时才追加落盘警告，但前端 `changeCardHtml()` 只看 `disk_verified === false` 就显示“修改已写入编辑器并调用保存，但未检测到工程文件落盘变化，请确认工程已真正保存？”，导致所有云端工程已成功保存的修改卡片都误报。② `core/server.py` 在 `confirm_change()` / `undo_change()` 中仅当存在本地工程文件与落盘指纹时才做磁盘校验，其他情况把 `disk_verified` 记为 `null`（不适用）；`_load_changes()` 启动时自动把无本地工程路径的历史记录中 `disk_verified: false` 迁移为 `null` 并保存。③ `static/app.js` 的修改卡片 / 撤销卡片仅在 `c.board.project_path` 非空时显示落盘警告，历史云端工程卡片不再误报。④ 实测重启 v0.3.18 后 2 秒健康检查通过，`chg0003`–`chg0010` 的 `disk_verified` 全部迁移为 `None`；板图快照已包含刚确认的 VIN 补线（`a040be05030ef712`、`a1e538f14ff9ce21`、`c6b83b8c581f9915`、`ba0fccbe940662b6` 均在 455 条走线中，`snapshot.synced_at=14:16:42`），服务保持 `connected=true`、`stale=false`。`APP_VERSION` 升至 `0.3.18`，`README.md`、`CHANGELOG.md` 同步更新并推送 GitHub。
 
 **v0.3.19 AI 副驾按工程记忆上下文，单次提问工具调用上限提升到 10 轮**：① 工程级上下文（`core/server.py` / `core/config.py` / `static/app.js`）：新增 `data/ai_history.json`；`AppContext.project_key()` 按板图 `pcb_uuid` 生成上下文键（云端 / 团队工程同样有效；无 UUID 时退化为本地工程路径哈希或工程标题 + 板名哈希；演示板单独为 `demo`），`state_dict()` 返回 `project_key` / `project_title`，`/api/bootstrap` 附带当前工程的 `ai_history`；新增 `GET /api/ai/history?project_key=...` 与 `POST /api/ai/history`（按工程保存 / 读取，单工程保留最近 80 条、总大小约 700 KB 以内、最多保留 40 个活跃工程，写入前清理流式占位与超大字段）。前端 `S.ui.chatProjectKey` 绑定当前工程，`sendChat()` 发送后立即落盘用户消息、`finishAssistant()` 防抖落盘完整回答（含思考摘要、工具卡片与关联变更卡片）；刷新页面从 bootstrap 恢复当前工程对话；`applyBoardState()` / `afterSnapshotChange()` / `applyBoardPayload()` 检测到 `project_key` 变化时先保存旧工程、再加载新工程自己的对话，实现工程切换隔离；`refreshMessage()` 增加工程键守卫避免旧工程流式回答串入新工程。请求 AI 时历史窗口由 12 条扩到 30 条，后端 `_clean_messages_for_api()` 由 16 条 / 12000 字符扩到 32 条 / 16000 字符。② 放宽工具轮次（`core/ai.py`）：将 `max_rounds = 5` / `tool_rounds >= 4` 改为 `max_tool_rounds = 10`、`max_rounds = 12`，达到上限时提示改为「本次工具调用已达上限（10 轮）」。③ 实测：无头浏览器注入当前工程测试对话后刷新，用户消息、助手正文、思考块、工具标签与 `chg0003` 变更卡片全部恢复；切到演示板后只显示演示板对话，刷新仍为演示板对话；再同步「考核2」后自动恢复考核2对话且演示板内容未串入；真实发送一条 AI 消息后服务端 `ai_history` 落盘 2 条，刷新页面恢复用户与助手消息；切换全程无控制台报错；单测模拟连续工具调用确认执行 10 轮后在第 11 次请求输出 10 轮上限提示（不再 4 轮截断）；测试对话已清理，服务恢复 `connected=true`、`stale=false`（41 器件 / 458 走线 / 11 铺铜区）。`APP_VERSION` 升至 `0.3.19`，`README.md`、`CHANGELOG.md` 同步更新并推送 GitHub。
+
+**v0.3.20 AI 副驾支持读取与受控修改过孔（解决「未连接网络」过孔无法处理的问题）**：① 原因：旧版 `list_board_primitives` 只返回走线与铺铜、`propose_primitive_change` 只支持 `track` / `pour`，AI 无法读取过孔网络或删除残留过孔；② `core/server.py`：`list_board_primitives` 新增 `target=via`（过孔可按 `net` / `id` 过滤，返回 `id / net / x_mm / y_mm / diameter_mm / hole_mm`，`all` 也附带 vias）；`propose_primitive_change` 新增 `target=via` 的 `add_via / update_via / delete_via` 校验（网络必须在板图网络表、坐标在板框内、外径 0.2–5.0 mm、孔径 0.1–4.0 mm 且环宽 ≥0.05 mm、修改/删除需 id 与当前状态一致），确认/撤销通过 `PCB_PrimitiveVia.create / modify / delete` 写入并保存、读回校验，生成 diff 与对象标题；③ `core/ai.py`：工具 schema / 提示词 / 板图上下文同步更新，明确 `obj1_type=Via` 的 DRC「未连接网络」应先用 `list_board_primitives(target="via", id=obj1)` 查过孔网络、坐标，再判断是删除残留过孔还是补走线，不再虚构“读不到过孔网络”；④ `static/app.js`：新增 `add_via / update_via / delete_via` 动作标签、工具标签「过孔」、板图定位与过孔前后圆环 / 钻孔预览；⑤ 实测：隔离示例工程副本上 24/24 项闭环通过（读取过孔、新增 + 撤销、修改坐标 / 外径 / 孔径 + 撤销、删除 + 撤销、清理）；真实板图「考核2」的两个过孔 `b7bfe8627656c58e` @ (24.26, 53.98) mm 与 `0e3786c66502f48c` @ (19.69, 53.98) mm 均为 `VIN` 网络、外径 0.61 mm / 孔径 0.305 mm，二者仅在顶层接了 VIN 支路、底层无走线/无铺铜，属于单端悬空过孔，因此嘉立创 DRC 报「未连接网络」。`APP_VERSION` 升至 `0.3.20`，`README.md`、`CHANGELOG.md` 同步更新并推送 GitHub。
 
 **后续可以接着做**：
 

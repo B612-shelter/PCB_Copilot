@@ -4,6 +4,16 @@
 > 仓库：https://github.com/B612-shelter/PCB_Copilot
 > 本文件按版本持续记录迭代内容，配合 GitHub 提交历史作为连续开发记录。
 
+## 2026-12-26 · v0.3.20 — AI 副驾支持读取与受控修改过孔，解决「未连接网络」过孔无法处理的问题
+
+- **问题背景**：用户板图中两个过孔被检测为「未连接网络」，旧版 AI 副驾回答“受控修改只支持走线和铺铜，不能删除过孔，也读不到过孔的网络，请在嘉立创 EDA 里框选这两个过孔”，但实际板图快照已包含过孔网络，只是工具未向 AI 暴露过孔读取与修改能力。
+- **过孔读取（`core/server.py`）**：`list_board_primitives` 的 `target` 新增 `via`（默认 `all` 同时返回走线、铺铜、过孔）；过孔按 `id` / `net` 过滤（贯通孔不受 `layer` 限制），返回 `id / net / x_mm / y_mm / diameter_mm / hole_mm`，summary / info / total_vias / truncated 同步更新；AI 可直接用 `obj1_type=Via` 的 DRC 条目 id 查到对应过孔网络与坐标。
+- **过孔受控修改（`core/server.py`）**：`propose_primitive_change` 支持 `target=via` 的 `add_via / update_via / delete_via`：新增需 `net / x_mm / y_mm / diameter_mm / hole_mm`，修改只传变化字段；校验网络在板图网络表内、坐标在板框内、外径 0.2–5.0 mm、孔径 0.1–4.0 mm 且环宽 ≥0.05 mm；`_is_primitive_change` / `_primitive_state_matches` / `_primitive_diff` / `_primitive_stale_reason` / `_primitive_target_label` 全部支持过孔，变更卡片展示网络、坐标、外径、孔径差异。
+- **确认 / 撤销执行（`core/server.py`）**：`_build_primitive_transition_js` 新增 `add_via / update_via / delete_via` 分支，通过 `eda.pcb_PrimitiveVia.getAll / create / modify / delete` 写入、读回校验（`viaState` / `viaPatch` 负责 mm 与编辑器 raw 单位换算，修改同样只发送变化字段，id 变化时按目标状态匹配替代图元）；保存、备份、自动同步沿用原受控流程，新增 / 删除 / 修改均可撤销（撤销删除按原网络与坐标重建）。
+- **AI 提示词与工具（`core/ai.py`）**：`TOOL_LABELS`、`TOOLS` schema、SYSTEM_PROMPT、`jlc_mcp` / `easyeda_skill` 说明与板图上下文统一改为「走线 / 铺铜 / 过孔」；明确 DRC 里 `obj1_type=Via` 的「未连接网络」应先用 `list_board_primitives(target="via", id=obj1)` 读网络，再决定生成 `delete_via` 或补走线，禁止在未查询前声称读不到过孔网络。
+- **前端（`static/app.js`）**：`CHANGE_ACTION_LABELS` 增加 `add_via / update_via / delete_via`；`toolChipHtml` 的 target 文案支持「过孔」；`flyToPrimitivePreview` 支持按过孔坐标定位；`_drawPrimitivePreview` 绘制过孔 before 虚线白圆 / after 青色圆环与钻孔，并标注「待确认：新增 / 修改 / 删除过孔」。
+- **实测**：① 隔离示例工程副本（临时 headless 会话）24/24 项真实 EDA 闭环通过：读取过孔列表、新增过孔 + 确认 + 读回 + 撤销、再次新增、修改坐标 / 外径 / 孔径 + 读回 + 撤销恢复、删除 + 撤销恢复、清理测试过孔，所有写入均由 `PCB_PrimitiveVia` 成功落盘并同步；② 真实板图「考核2」两个 DRC 报「未连接网络」的过孔：`b7bfe8627656c58e` @ (24.26, 53.98) mm 与 `0e3786c66502f48c` @ (19.69, 53.98) mm，均为 `VIN` 网络、外径 0.61 mm、孔径 0.305 mm；两者顶层各有 VIN 支路走线连接、底层无走线或铜皮，所以是单端悬空过孔（可删除，或补底层 VIN 走线接入主干）；③ 单元验证过孔读取过滤、新增/修改/删除提议、非法网络与孔径拒绝，浏览器页面加载无控制台报错。`APP_VERSION` 升至 `0.3.20`，`README.md`、`CHANGELOG.md` 同步更新并推送 GitHub。
+
 ## 2026-12-26 · v0.3.19 — AI 副驾按工程记忆上下文，单次提问工具调用上限提升到 10 轮
 
 - **工程级上下文持久化（`core/server.py` / `core/config.py` / `static/app.js`）**：新增数据文件 `data/ai_history.json`；`AppContext.project_key()` 按当前板图 `pcb_uuid` 生成独立上下文键（无 UUID 时退化为本地 `project_path` 哈希或工程标题 + 板名哈希，演示板固定为 `demo`），`state_dict()` 返回 `project_key` / `project_title`，`/api/bootstrap` 附带当前工程的 `ai_history`。新增 `GET /api/ai/history?project_key=...` 与 `POST /api/ai/history`（保存 / 读取指定工程对话；单工程最多保留最近 80 条、总大小约 700 KB 内、最多 40 个活跃工程；写入前清理流式占位与超大字段，传空数组可清空）。

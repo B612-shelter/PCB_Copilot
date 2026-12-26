@@ -498,7 +498,7 @@
       });
     }
 
-    /** 把待确认的走线/铺铜变更（before → after）框进视野 */
+    /** 把待确认的走线/铺铜/过孔变更（before → after）框进视野 */
     flyToPrimitivePreview(pv) {
       if (!this.snap || !pv || this.cssW < 10) return;
       const states = [pv.before, pv.after].filter(Boolean);
@@ -514,6 +514,9 @@
         if (st.x1_mm !== undefined && st.x1_mm !== null) {
           const pad = Math.max((Number(st.width_mm) || 0) / MIL_TO_MM / 2, 4) + 30;
           addPt(st.x1_mm, st.y1_mm, pad); addPt(st.x2_mm, st.y2_mm, pad);
+        } else if (st.x_mm !== undefined && st.x_mm !== null && st.y_mm !== undefined && st.y_mm !== null) {
+          const pad = Math.max((Number(st.diameter_mm) || 0.6) / 2 / MIL_TO_MM, 4) + 35;
+          addPt(st.x_mm, st.y_mm, pad);
         } else if (Array.isArray(st.rings_mm)) {
           for (const ring of st.rings_mm) for (const pt of (ring || [])) addPt(pt[0], pt[1], 35);
         }
@@ -579,6 +582,33 @@
         if (ref && ref.every(Number.isFinite)) {
           const text = pv.action === 'add_track' ? '待确认：新增走线' : pv.action === 'delete_track' ? '待确认：删除走线' : '待确认：修改走线';
           drawLabel(text, (ref[0] + ref[2]) / 2, Math.min(ref[1], ref[3]) - 30);
+        }
+      } else if (target === 'via') {
+        const drawV = (st, stroke, fill, dashed, glow) => {
+          if (!st) return null;
+          const [px, py] = mm2px(st.x_mm, st.y_mm);
+          if (![px, py].every(Number.isFinite)) return null;
+          const r = Math.max((Number(st.diameter_mm || 0.6) / 2 / MIL_TO_MM) * s, 6);
+          const hr = Math.max((Number(st.hole_mm || 0.3) / 2 / MIL_TO_MM) * s, 2.5);
+          ctx.save();
+          if (dashed) ctx.setLineDash([5, 4]);
+          if (glow) { ctx.shadowColor = 'rgba(45,212,191,0.7)'; ctx.shadowBlur = 12; }
+          ctx.beginPath(); ctx.arc(px, py, r, 0, Math.PI * 2);
+          ctx.fillStyle = fill; ctx.fill();
+          ctx.strokeStyle = stroke; ctx.lineWidth = 2; ctx.stroke();
+          ctx.setLineDash([]); ctx.shadowBlur = 0;
+          ctx.beginPath(); ctx.arc(px, py, hr, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(5,18,26,0.85)'; ctx.fill();
+          ctx.strokeStyle = stroke; ctx.lineWidth = 1.2; ctx.stroke();
+          ctx.restore();
+          return [px, py];
+        };
+        drawV(before, 'rgba(255,255,255,0.65)', 'rgba(255,255,255,0.08)', true, false);
+        const pt = drawV(after, 'rgba(45,212,191,0.95)', 'rgba(45,212,191,0.32)', false, true);
+        const ref = pt || (before ? mm2px(before.x_mm, before.y_mm) : null);
+        if (ref && ref.every(Number.isFinite)) {
+          const text = pv.action === 'add_via' ? '待确认：新增过孔' : pv.action === 'delete_via' ? '待确认：删除过孔' : '待确认：修改过孔';
+          drawLabel(text, ref[0], ref[1] - 32);
         }
       } else if (target === 'pour') {
         const drawRings = (st, fill, stroke, dashed, glow) => {
@@ -3069,6 +3099,7 @@ function constraintState() {
     move: '移动器件', set_value: '修改器件值', set_designator: '修改位号',
     add_track: '新增走线', update_track: '修改走线', delete_track: '删除走线',
     add_pour: '新增铺铜', update_pour: '修改铺铜', delete_pour: '删除铺铜',
+    add_via: '新增过孔', update_via: '修改过孔', delete_via: '删除过孔',
   };
   const CHANGE_STATUS_CLS = {
     pending: 'amber', executing: 'blue', undoing: 'blue', executed: 'green', undone: 'teal',
@@ -3239,7 +3270,7 @@ function constraintState() {
     let arg = '';
     if (t.args) {
       if (t.name === 'propose_primitive_change' || t.name === 'list_board_primitives') {
-        const targetTxt = t.args.target === 'track' ? '走线' : (t.args.target === 'pour' ? '铺铜' : '走线/铺铜');
+        const targetTxt = t.args.target === 'track' ? '走线' : (t.args.target === 'pour' ? '铺铜' : (t.args.target === 'via' ? '过孔' : '走线/铺铜/过孔'));
         arg = [targetTxt, CHANGE_ACTION_LABELS[t.args.action] || t.args.action || '', t.args.id ? String(t.args.id).slice(0, 8) : ''].filter(Boolean).join(' · ');
       } else if (t.args.designator) arg = t.args.designator + (t.name === 'propose_component_change' ? ` · ${CHANGE_ACTION_LABELS[t.args.action] || t.args.action || ''}` : '');
       else if (t.args.net) arg = t.args.net;
@@ -4409,7 +4440,7 @@ function constraintState() {
           </div>
         </div>
         <div class="settings-row" style="margin-top:12px">
-          <div class="settings-row-main"><b>允许 AI 提议修改板图（受控写入）</b><span>开启后 AI 可生成器件 move（移动器件）/ set_value（改器件值）/ set_designator（改位号），以及走线/铺铜 add / update / delete 的待确认变更；必须由你在卡片上点击「确认执行」才会通过 MCP 写入，执行前自动备份到 data/backups，执行后可撤销一次。铺铜或走线修改会自动重建覆铜并保存工程。关闭后 AI 只能分析。</span></div>
+          <div class="settings-row-main"><b>允许 AI 提议修改板图（受控写入）</b><span>开启后 AI 可生成器件 move（移动器件）/ set_value（改器件值）/ set_designator（改位号），以及走线/铺铜/过孔 add / update / delete 的待确认变更；必须由你在卡片上点击「确认执行」才会通过 MCP（走线/铺铜/过孔分别调用 Line/Pour/Via API）写入，执行前自动备份到 data/backups，执行后可撤销一次。铺铜或走线修改会自动重建覆铜并保存工程，过孔修改自动保存并同步板图。关闭后 AI 只能分析。</span></div>
           <button type="button" class="switch ${sd.jlc.allow_ai_writes !== false ? 'on' : ''}" id="swAllowWrites" aria-label="允许 AI 修改板图"></button>
         </div>
         <div class="notice info" style="margin-top:12px">${icon('info')}<span>当前检测：${exeOk ? `已找到嘉立创 EDA <b>v${esc(S.jlc.version || '—')}</b>，${(S.jlc.sessions || []).length} 个会话运行中。` : '未在指定路径找到 lceda-pro.exe，请检查安装位置。'} 修改路径保存后会自动重新检测，无需重启工作台。</span></div>`;

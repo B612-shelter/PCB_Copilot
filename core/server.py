@@ -854,6 +854,26 @@ class AppContext:
             "rings_mm": rings,
         }
 
+    def _via_state_from_snap(self, v: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "net": str(v.get("net") or ""),
+            "x_mm": round(float(v.get("x") or 0.0) * MIL_TO_MM, 3),
+            "y_mm": round(float(v.get("y") or 0.0) * MIL_TO_MM, 3),
+            "diameter_mm": round(float(v.get("diameter") or 0.0) * MIL_TO_MM, 3),
+            "hole_mm": round(float(v.get("hole") or 0.0) * MIL_TO_MM, 3),
+        }
+
+    def _primitive_state_from_snap(self, target: str, obj: dict[str, Any]) -> dict[str, Any]:
+        if target == "track":
+            return self._track_state_from_snap(obj)
+        if target == "via":
+            return self._via_state_from_snap(obj)
+        return self._pour_state_from_snap(obj)
+
+    @staticmethod
+    def _primitive_noun(target: str) -> str:
+        return {"track": "走线", "pour": "铺铜", "via": "过孔"}.get(str(target or ""), "图元")
+
     def _find_track(self, pid: str) -> dict[str, Any] | None:
         for t in self.snapshot.get("tracks") or []:
             if str(t.get("id") or "") == str(pid):
@@ -866,12 +886,22 @@ class AppContext:
                 return p
         return None
 
+    def _find_via(self, pid: str) -> dict[str, Any] | None:
+        for v in self.snapshot.get("vias") or []:
+            if str(v.get("id") or "") == str(pid):
+                return v
+        return None
+
     def _find_primitive(self, target: str, pid: str) -> dict[str, Any] | None:
-        return self._find_track(pid) if target == "track" else self._find_pour(pid)
+        if target == "track":
+            return self._find_track(pid)
+        if target == "via":
+            return self._find_via(pid)
+        return self._find_pour(pid)
 
     @staticmethod
     def _is_primitive_change(c: dict[str, Any] | None) -> bool:
-        return bool(c) and str(c.get("target_type") or "") in ("track", "pour")
+        return bool(c) and str(c.get("target_type") or "") in ("track", "pour", "via")
 
     @staticmethod
     def _primitive_state_matches(target: str, a: dict[str, Any] | None, b: dict[str, Any] | None) -> bool:
@@ -879,6 +909,14 @@ class AppContext:
             return False
         if str(a.get("net") or "") != str(b.get("net") or ""):
             return False
+        if target == "via":
+            for k in ("x_mm", "y_mm", "diameter_mm", "hole_mm"):
+                try:
+                    if abs(float(a.get(k, 0.0)) - float(b.get(k, 0.0))) > 0.03:
+                        return False
+                except Exception:
+                    return False
+            return True
         if int(a.get("layer") or 0) != int(b.get("layer") or 0):
             return False
         if target == "track":
@@ -1030,6 +1068,17 @@ class AppContext:
             add_row("线宽", f"{float(b.get('width_mm', 0)):.3f} mm" if b else "—", f"{float(a.get('width_mm', 0)):.3f} mm" if a else "—")
             return diff
 
+        if target == "via":
+            def fmt_vp(st: dict[str, Any] | None) -> str:
+                if not st:
+                    return "—"
+                return f"({float(st.get('x_mm', 0)):.2f}, {float(st.get('y_mm', 0)):.2f}) mm"
+            add_row("网络", str(b.get("net") or "未命名"), str(a.get("net") or "未命名"))
+            add_row("坐标", fmt_vp(b), fmt_vp(a))
+            add_row("外径", f"{float(b.get('diameter_mm', 0)):.3f} mm" if b else "—", f"{float(a.get('diameter_mm', 0)):.3f} mm" if a else "—")
+            add_row("孔径", f"{float(b.get('hole_mm', 0)):.3f} mm" if b else "—", f"{float(a.get('hole_mm', 0)):.3f} mm" if a else "—")
+            return diff
+
         add_row("网络", str(b.get("net") or "未命名"), str(a.get("net") or "未命名"))
         add_row("层", self._layer_label_for(int(b.get("layer") or 0)) if b else "—", self._layer_label_for(int(a.get("layer") or 0)) if a else "—")
         add_row("名称", str(b.get("name") or "—"), str(a.get("name") or "—"))
@@ -1057,7 +1106,7 @@ class AppContext:
                 return "当前连接的嘉立创会话不是这条变更所属的工程。"
             target = str(c.get("target_type") or "")
             action = str(c.get("action") or "")
-            label = "走线" if target == "track" else "铺铜"
+            label = self._primitive_noun(target)
             pid = str(c.get("primitive_id") or "")
             noun = f"{label} {pid[:8] or pid}" if pid else label
             if action.startswith("add_"):
@@ -1068,7 +1117,7 @@ class AppContext:
                 obj = self._find_primitive(target, pid)
                 if not obj:
                     return f"新增的{noun}已不在当前板图中（可能被其他操作删除或修改）。"
-                cur = self._track_state_from_snap(obj) if target == "track" else self._pour_state_from_snap(obj)
+                cur = self._primitive_state_from_snap(target, obj)
                 if not self._primitive_state_matches(target, cur, c.get("after")):
                     return f"新增的{noun}当前状态已与执行时不一致，无法自动撤销。"
                 return None
@@ -1077,7 +1126,7 @@ class AppContext:
                 if phase == "pending":
                     if not obj:
                         return f"当前板图中找不到要删除的{noun}（可能已被其他操作删除）。"
-                    cur = self._track_state_from_snap(obj) if target == "track" else self._pour_state_from_snap(obj)
+                    cur = self._primitive_state_from_snap(target, obj)
                     if not self._primitive_state_matches(target, cur, c.get("before")):
                         return f"{noun} 的当前状态已与生成变更时不一致（板图可能已变化），请让 AI 重新生成变更。"
                     return None
@@ -1087,7 +1136,7 @@ class AppContext:
             if not obj:
                 return f"当前板图中找不到{noun}（可能已被其他操作删除）。"
             want = c.get("before") if phase == "pending" else c.get("after")
-            cur = self._track_state_from_snap(obj) if target == "track" else self._pour_state_from_snap(obj)
+            cur = self._primitive_state_from_snap(target, obj)
             if not self._primitive_state_matches(target, cur, want):
                 return f"{noun} 的当前状态已与生成变更时不一致（板图可能已变化），请让 AI 重新生成变更。"
             return None
@@ -1096,6 +1145,8 @@ class AppContext:
         st = after or before or {}
         if target == "track":
             return f"走线 {pid[:8] if pid else '新增'}（{st.get('net') or '未命名'} / {self._layer_label_for(int(st.get('layer') or 0))}）"
+        if target == "via":
+            return f"过孔 {pid[:8] if pid else '新增'}（{st.get('net') or '未命名'} @ ({float(st.get('x_mm') or 0):.2f}, {float(st.get('y_mm') or 0):.2f}) mm）"
         return f"铺铜 {st.get('name') or (pid[:8] if pid else '新增')}（{st.get('net') or '未命名'} / {self._layer_label_for(int(st.get('layer') or 0))}）"
 
     def _write_block_reason(self) -> str | None:
@@ -1275,8 +1326,8 @@ class AppContext:
     def list_board_primitives(self, args: dict[str, Any] | None = None) -> dict[str, Any]:
         args = args or {}
         target = str(args.get("target") or "all").strip().lower()
-        if target not in ("track", "pour", "all"):
-            return {"ok": False, "error": "target 只支持 track / pour / all。", "state": self.state_dict()}
+        if target not in ("track", "pour", "via", "all"):
+            return {"ok": False, "error": "target 只支持 track / pour / via / all。", "state": self.state_dict()}
         pid = str(args.get("id") or "").strip()
         net_in = str(args.get("net") or "").strip()
         layer_val = _fnum(args.get("layer"))
@@ -1287,18 +1338,21 @@ class AppContext:
         with self.lock:
             tracks_all = list(self.snapshot.get("tracks") or [])
             pours_all = list(self.snapshot.get("pours") or [])
+            vias_all = list(self.snapshot.get("vias") or [])
 
-            def _match(p: dict[str, Any]) -> bool:
+            def _match(p: dict[str, Any], check_layer: bool = True) -> bool:
                 if pid and str(p.get("id") or "") != pid:
                     return False
                 if net_in and str(p.get("net") or "").lower() != net_in.lower():
                     return False
-                if layer_in is not None and int(p.get("layer") or 0) != layer_in:
+                if check_layer and layer_in is not None and int(p.get("layer") or 0) != layer_in:
                     return False
                 return True
 
             tracks_sel = [t for t in tracks_all if _match(t)] if target in ("track", "all") else []
             pours_sel = [p for p in pours_all if _match(p)] if target in ("pour", "all") else []
+            # 过孔贯穿所有铜层，layer 过滤对过孔不生效（仅按 id / net 过滤）。
+            vias_sel = [v for v in vias_all if _match(v, check_layer=False)] if target in ("via", "all") else []
             tracks_out = []
             for t in tracks_sel[:limit]:
                 st = self._track_state_from_snap(t)
@@ -1336,21 +1390,38 @@ class AppContext:
                     "area_mm2": p.get("area_mm2"),
                     "poured": bool(p.get("poured")),
                 })
+            vias_out = []
+            for v in vias_sel[:limit]:
+                st = self._via_state_from_snap(v)
+                vias_out.append({
+                    "id": str(v.get("id") or ""),
+                    "net": st["net"],
+                    "x_mm": st["x_mm"],
+                    "y_mm": st["y_mm"],
+                    "diameter_mm": st["diameter_mm"],
+                    "hole_mm": st["hole_mm"],
+                })
             summary = (
-                f"板图共有走线 {len(tracks_all)} 段、铺铜 {len(pours_all)} 块；"
-                f"本次返回走线 {len(tracks_out)} 段、铺铜 {len(pours_out)} 块"
+                f"板图共有走线 {len(tracks_all)} 段、铺铜 {len(pours_all)} 块、过孔 {len(vias_all)} 个；"
+                f"本次返回走线 {len(tracks_out)} 段、铺铜 {len(pours_out)} 块、过孔 {len(vias_out)} 个"
                 + ("（已按条件过滤）" if (pid or net_in or layer_in is not None) else "")
                 + "。"
             )
+            truncated = len(tracks_out) < len(tracks_sel) or len(pours_out) < len(pours_sel) or len(vias_out) < len(vias_sel)
             return {
                 "ok": True,
                 "summary": summary,
                 "tracks": tracks_out,
                 "pours": pours_out,
+                "vias": vias_out,
                 "total_tracks": len(tracks_all),
                 "total_pours": len(pours_all),
-                "truncated": len(tracks_out) < len(tracks_sel) or len(pours_out) < len(pours_sel),
-                "info": {"total_tracks": len(tracks_all), "total_pours": len(pours_all), "returned_tracks": len(tracks_out), "returned_pours": len(pours_out)},
+                "total_vias": len(vias_all),
+                "truncated": truncated,
+                "info": {
+                    "total_tracks": len(tracks_all), "total_pours": len(pours_all), "total_vias": len(vias_all),
+                    "returned_tracks": len(tracks_out), "returned_pours": len(pours_out), "returned_vias": len(vias_out),
+                },
                 "state": self.state_dict(),
             }
 
@@ -1361,8 +1432,8 @@ class AppContext:
         reason = str(args.get("reason") or "").strip() or "（AI 未说明原因）"
         if len(reason) > 300:
             reason = reason[:300] + "…"
-        if target not in ("track", "pour"):
-            return {"ok": False, "error": "target 必须是 track（走线）或 pour（铺铜）。", "state": self.state_dict()}
+        if target not in ("track", "pour", "via"):
+            return {"ok": False, "error": "target 必须是 track（走线）、pour（铺铜）或 via（过孔）。", "state": self.state_dict()}
         if op not in ("add", "update", "delete"):
             return {"ok": False, "error": "action 必须是 add / update / delete。", "state": self.state_dict()}
         action = f"{op}_{target}"
@@ -1411,10 +1482,10 @@ class AppContext:
                 obj = self._find_primitive(target, pid_in)
                 if not obj:
                     hint = "可先调用 list_board_primitives 查看现有图元 id"
-                    if target == "pour":
-                        hint += "（铺铜可能没有 id 或已变化，请重新同步板图）"
-                    return fail(f"当前板图中找不到{('走线' if target == 'track' else '铺铜')} id={pid_in}。{hint}。")
-                before = self._track_state_from_snap(obj) if target == "track" else self._pour_state_from_snap(obj)
+                    if target in ("pour", "via"):
+                        hint += "（图元可能没有 id 或已变化，请重新同步板图）"
+                    return fail(f"当前板图中找不到{self._primitive_noun(target)} id={pid_in}。{hint}。")
+                before = self._primitive_state_from_snap(target, obj)
 
             after: dict[str, Any] | None = None
             if target == "track":
@@ -1471,6 +1542,61 @@ class AppContext:
                         return fail("走线线宽 width_mm 需在 0.05–5.0 mm 之间。")
                     if len(str(after.get("net") or "")) > 80 or any(ord(ch) < 32 for ch in str(after.get("net") or "")):
                         return fail("网络名称不合法。")
+            elif target == "via":
+                def validate_via(st: dict[str, Any]) -> str | None:
+                    if not str(st.get("net") or ""):
+                        return "过孔必须指定 net（网络名称）。"
+                    x, y = float(st.get("x_mm") or 0.0), float(st.get("y_mm") or 0.0)
+                    if x < -1e-6 or y < -1e-6 or x > w_mm + 1e-6 or y > h_mm + 1e-6:
+                        return f"过孔坐标 ({x:.2f}, {y:.2f}) mm 超出板框范围（X 0–{w_mm:.2f} mm，Y 0–{h_mm:.2f} mm）。"
+                    d, h = float(st.get("diameter_mm") or 0.0), float(st.get("hole_mm") or 0.0)
+                    if not (0.2 <= d <= 5.0):
+                        return "过孔外径 diameter_mm 需在 0.2–5.0 mm 之间。"
+                    if not (0.1 <= h <= 4.0):
+                        return "过孔孔径 hole_mm 需在 0.1–4.0 mm 之间。"
+                    if h > d - 0.05:
+                        return f"过孔孔径 hole_mm（{h:.3f} mm）必须小于外径 diameter_mm（{d:.3f} mm），且至少留 0.05 mm 环宽。"
+                    return None
+
+                if op == "delete":
+                    after = None
+                elif op == "add":
+                    missing = [k for k in ("net", "x_mm", "y_mm", "diameter_mm", "hole_mm") if args.get(k) is None]
+                    if missing:
+                        return fail("新增过孔需要提供 net、x_mm、y_mm、diameter_mm、hole_mm。缺少：" + "、".join(missing) + "。")
+                    net = canon_net(args.get("net"))
+                    if net is None:
+                        return fail(f"网络“{args.get('net')}”不在当前板图网络列表中，请先确认网络名称。")
+                    if not net:
+                        return fail("新增过孔必须指定 net（网络名称）。")
+                    nums: dict[str, float] = {}
+                    for k in ("x_mm", "y_mm", "diameter_mm", "hole_mm"):
+                        v = _fnum(args.get(k))
+                        if v is None:
+                            return fail(f"{k} 必须是数字（单位 mm）。")
+                        nums[k] = round(v, 3)
+                    after = {"net": net, **nums}
+                else:
+                    after = dict(before or {})
+                    if args.get("net") is not None:
+                        net = canon_net(args.get("net"))
+                        if net is None:
+                            return fail(f"网络“{args.get('net')}”不在当前板图网络列表中。")
+                        if not net:
+                            return fail("过孔必须指定 net（网络名称）。")
+                        after["net"] = net
+                    for k in ("x_mm", "y_mm", "diameter_mm", "hole_mm"):
+                        if args.get(k) is not None:
+                            v = _fnum(args.get(k))
+                            if v is None:
+                                return fail(f"{k} 必须是数字（单位 mm）。")
+                            after[k] = round(v, 3)
+                    if after == before:
+                        return fail(f"过孔 {pid_in[:8]} 的目标状态与当前完全相同，没有需要修改的内容。")
+                if after is not None:
+                    verr = validate_via(after)
+                    if verr:
+                        return fail(verr)
             else:
                 valid_fill = {"solid", "90grid", "45grid"}
                 if op == "delete":
@@ -1586,18 +1712,26 @@ class AppContext:
                         return fail("铺铜轮廓为空，无法生成变更。")
 
             if op == "update" and after == before:
-                return fail(f"{'走线' if target == 'track' else '铺铜'} {pid_in[:8]} 的目标状态与当前完全相同，没有需要修改的内容。")
+                return fail(f"{self._primitive_noun(target)} {pid_in[:8]} 的目标状态与当前完全相同，没有需要修改的内容。")
             diff = self._primitive_diff(target, action, before, after)
             if not diff:
                 return fail("变更前后没有差异，未生成变更。")
-            label_layer = self._layer_label_for(int((after or before or {}).get("layer") or 0))
             if target == "track":
+                label_layer = self._layer_label_for(int((after or before or {}).get("layer") or 0))
                 if op == "add":
                     title = f"新增走线（{after['net']} / {label_layer}）"
                 elif op == "update":
                     title = f"修改走线 {pid_in[:8]}"
                 else:
                     title = f"删除走线 {pid_in[:8]}（{before['net']} / {self._layer_label_for(int(before['layer']))}）"
+            elif target == "via":
+                vst = after or before or {}
+                if op == "add":
+                    title = f"新增过孔（{vst.get('net') or '未命名'} @ ({float(vst.get('x_mm') or 0):.2f}, {float(vst.get('y_mm') or 0):.2f}) mm）"
+                elif op == "update":
+                    title = f"修改过孔 {pid_in[:8]}"
+                else:
+                    title = f"删除过孔 {pid_in[:8]}（{vst.get('net') or '未命名'} @ ({float(vst.get('x_mm') or 0):.2f}, {float(vst.get('y_mm') or 0):.2f}) mm）"
             else:
                 if op == "add":
                     title = f"新增铺铜 {after['name']}"
@@ -1918,8 +2052,30 @@ async function rebuildPours() {
     throw new Error('重建覆铜失败：' + (e && e.message ? e.message : String(e)));
   }
 }
+function viaState(v) {
+  if (!v) return null;
+  const gx = v.x !== undefined ? v.x : (typeof v.getState_X === 'function' ? v.getState_X() : 0);
+  const gy = v.y !== undefined ? v.y : (typeof v.getState_Y === 'function' ? v.getState_Y() : 0);
+  const gd = v.diameter !== undefined ? v.diameter : (typeof v.getState_Diameter === 'function' ? v.getState_Diameter() : 0);
+  let gh = v.holeDiameter !== undefined ? v.holeDiameter : (typeof v.getState_HoleDiameter === 'function' ? v.getState_HoleDiameter() : undefined);
+  if (gh === undefined) gh = v.hole !== undefined ? v.hole : 0;
+  return {
+    net: String(v.net || ''),
+    x_mm: r3(mmX(gx)), y_mm: r3(mmY(gy)),
+    diameter_mm: r3(Number(gd) * MIL), hole_mm: r3(Number(gh) * MIL),
+  };
+}
+function viaPatch(st) {
+  return {
+    net: String(st.net || ''),
+    x: rawX(st.x_mm), y: rawY(st.y_mm),
+    holeDiameter: Number(st.hole_mm) / MIL,
+    diameter: Number(st.diameter_mm) / MIL,
+  };
+}
 async function linesAll() { return (await eda.pcb_PrimitiveLine.getAll()) || []; }
 async function poursAll() { return (await eda.pcb_PrimitivePour.getAll()) || []; }
+async function viasAll() { return (await eda.pcb_PrimitiveVia.getAll()) || []; }
 
 let actual = null, createdId = '', rebuilt = 0;
 
@@ -1995,6 +2151,62 @@ if (ACTION === 'add_track') {
     if (ret === false) throw new Error('删除走线失败：API 返回 false');
     if (HAS_POURS) rebuilt = await rebuildPours();
     if ((await linesAll()).some((x) => x.primitiveId === ID)) throw new Error('删除走线后仍能读取到该图元');
+    actual = null;
+  }
+} else if (ACTION === 'add_via') {
+  if (MODE === 'undo') {
+    if (!ID) throw new Error('缺少要删除的过孔图元 ID');
+    const ret = await eda.pcb_PrimitiveVia.delete(ID);
+    if (ret === false) throw new Error('删除过孔失败：API 返回 false');
+    if ((await viasAll()).some((x) => x.primitiveId === ID)) throw new Error('撤销新增后仍能读取到该过孔');
+    actual = null;
+  } else {
+    const vp = viaPatch(TO);
+    const created = await eda.pcb_PrimitiveVia.create(vp.net, vp.x, vp.y, vp.holeDiameter, vp.diameter);
+    if (!created || !created.primitiveId) throw new Error('创建过孔失败：API 未返回图元 ID');
+    createdId = created.primitiveId;
+    const found = (await viasAll()).find((x) => x.primitiveId === createdId);
+    if (!found) throw new Error('创建后未能在画布中读到新过孔');
+    actual = Object.assign({ id: createdId }, viaState(found));
+  }
+} else if (ACTION === 'update_via') {
+  if (!ID) throw new Error('缺少过孔图元 ID');
+  const cur = (await viasAll()).find((x) => x.primitiveId === ID);
+  if (!cur) throw new Error('当前工程中找不到过孔 ' + ID);
+  const curSt = viaState(cur);
+  const patch = {};
+  if (String(TO.net || '') !== curSt.net) patch.net = String(TO.net || '');
+  if (Math.abs(Number(TO.x_mm) - curSt.x_mm) > 0.005) patch.x = rawX(TO.x_mm);
+  if (Math.abs(Number(TO.y_mm) - curSt.y_mm) > 0.005) patch.y = rawY(TO.y_mm);
+  if (Math.abs(Number(TO.hole_mm) - curSt.hole_mm) > 0.002) patch.holeDiameter = Number(TO.hole_mm) / MIL;
+  if (Math.abs(Number(TO.diameter_mm) - curSt.diameter_mm) > 0.002) patch.diameter = Number(TO.diameter_mm) / MIL;
+  if (Object.keys(patch).length) await eda.pcb_PrimitiveVia.modify(ID, patch);
+  let found = (await viasAll()).find((x) => x.primitiveId === ID);
+  if (!found) {
+    const cands = (await viasAll()).filter((x) => {
+      const s = viaState(x);
+      return s.net === String(TO.net || '') &&
+        Math.abs(s.x_mm - Number(TO.x_mm)) <= 0.03 && Math.abs(s.y_mm - Number(TO.y_mm)) <= 0.03 &&
+        Math.abs(s.diameter_mm - Number(TO.diameter_mm)) <= 0.03 && Math.abs(s.hole_mm - Number(TO.hole_mm)) <= 0.03;
+    });
+    if (cands.length) found = cands[0];
+  }
+  if (!found) throw new Error('修改后未能在画布中读到该过孔');
+  actual = Object.assign({ id: found.primitiveId }, viaState(found));
+} else if (ACTION === 'delete_via') {
+  if (MODE === 'undo') {
+    const vp = viaPatch(TO);
+    const created = await eda.pcb_PrimitiveVia.create(vp.net, vp.x, vp.y, vp.holeDiameter, vp.diameter);
+    if (!created || !created.primitiveId) throw new Error('恢复过孔失败：API 未返回图元 ID');
+    createdId = created.primitiveId;
+    const found = (await viasAll()).find((x) => x.primitiveId === createdId);
+    if (!found) throw new Error('恢复后未能在画布中读到过孔');
+    actual = Object.assign({ id: createdId }, viaState(found));
+  } else {
+    if (!ID) throw new Error('缺少要删除的过孔图元 ID');
+    const ret = await eda.pcb_PrimitiveVia.delete(ID);
+    if (ret === false) throw new Error('删除过孔失败：API 返回 false');
+    if ((await viasAll()).some((x) => x.primitiveId === ID)) throw new Error('删除过孔后仍能读取到该图元');
     actual = null;
   }
 } else if (ACTION === 'add_pour') {
@@ -2099,7 +2311,7 @@ return { saved: true, actual, created_id: createdId, rebuilt };
                 raise McpError("新增图元未返回 primitiveId，无法确认写入结果。", "VERIFY_FAILED")
         if not self._primitive_state_matches(target, actual, to_st):
             detail = json.dumps(actual, ensure_ascii=False)[:260]
-            raise McpError(f"{('走线' if target == 'track' else '铺铜')}状态校验未通过：实际 {detail}", "VERIFY_FAILED")
+            raise McpError(f"{self._primitive_noun(target)}状态校验未通过：实际 {detail}", "VERIFY_FAILED")
         return {"saved": True, "actual": actual}
 
     def _wait_disk_change(self, project_path: str, fp_before: str) -> bool:
@@ -2522,7 +2734,7 @@ return { saved: true, actual, created_id: createdId, rebuilt };
                 if action == "call":
                     path = str(args.get("path") or "").strip()
                     if path not in MCP_READONLY_PATHS:
-                        return {"ok": False, "error": f"出于安全考虑，AI 只能通过 jlc_mcp 直接调用只读命令（允许：{', '.join(sorted(MCP_READONLY_PATHS))}）。修改板图请使用 propose_component_change（器件）或 propose_primitive_change（走线/铺铜）生成待确认变更。", "state": self.state_dict()}
+                        return {"ok": False, "error": f"出于安全考虑，AI 只能通过 jlc_mcp 直接调用只读命令（允许：{', '.join(sorted(MCP_READONLY_PATHS))}）。修改板图请使用 propose_component_change（器件）或 propose_primitive_change（走线/铺铜/过孔）生成待确认变更。", "state": self.state_dict()}
                     inp = args.get("input")
                     if inp is None:
                         inp = {}
