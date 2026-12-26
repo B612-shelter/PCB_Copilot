@@ -495,7 +495,7 @@ def _build_v3_raw(
 # ---------------------------------------------------------------------------
 # .eprj3
 # ---------------------------------------------------------------------------
-def _load_eprj3(path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+def _load_eprj3(path: Path, pcb_uuid: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     try:
         descriptor = json.loads(path.read_text(encoding="utf-8-sig"))
     except Exception as exc:
@@ -536,8 +536,8 @@ def _load_eprj3(path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
     if not candidates:
         raise LocalProjectError("这个 .eprj3 工程里没有找到 PCB 文件（pcb/*.epcb2）")
 
-    # 优先匹配 profile.pcbs 第一块板的 uuid；否则回退为第一个含 PCB 文档的 .epcb2
-    preferred_uuid = str(pcb_entries[0].get("uuid") or "") if pcb_entries else ""
+    # 优先匹配指定 PCB uuid；其次 profile.pcbs 第一块板；否则回退为第一个含 PCB 文档的 .epcb2
+    preferred_uuid = str(pcb_uuid or "").strip() or (str(pcb_entries[0].get("uuid") or "") if pcb_entries else "")
     selected_path: Path | None = None
     selected_doc: dict[str, Any] | None = None
     selected_docs: list[dict[str, Any]] = []
@@ -635,7 +635,7 @@ def _parse_v2_footprint(data_str: str) -> dict[str, Any]:
     return info
 
 
-def _load_eprj2(path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+def _load_eprj2(path: Path, pcb_uuid: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     try:
         uri = "file:" + quote(str(path.resolve()).replace("\\", "/")) + "?mode=ro"
         con = sqlite3.connect(uri, uri=True)
@@ -665,13 +665,19 @@ def _load_eprj2(path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
                         boards_json = [b for b in bj if isinstance(b, dict)]
                 except Exception:
                     boards_json = []
-        preferred_pcb = ""
+        preferred_pcb = str(pcb_uuid or "").strip() or ""
         preferred_board_name = ""
-        for b in boards_json:
-            if b.get("pcb"):
-                preferred_pcb = str(b.get("pcb"))
-                preferred_board_name = str(b.get("name") or "")
-                break
+        if preferred_pcb:
+            for b in boards_json:
+                if str(b.get("pcb") or "") == preferred_pcb:
+                    preferred_board_name = str(b.get("name") or "")
+                    break
+        else:
+            for b in boards_json:
+                if b.get("pcb"):
+                    preferred_pcb = str(b.get("pcb"))
+                    preferred_board_name = str(b.get("name") or "")
+                    break
 
         doc_rows = cur.execute(
             "select uuid,title,display_title,dataStr from documents where docType=3"
@@ -1074,8 +1080,8 @@ def is_supported_local_project(path: str | Path) -> bool:
     return p.suffix.lower() in SUPPORTED_LOCAL_EXTS
 
 
-def load_local_project(project_path: str | Path) -> dict[str, Any]:
-    """离线读取 `.eprj3` / `.eprj2`，返回板图快照（只读）。
+def load_local_project(project_path: str | Path, pcb_uuid: str | None = None) -> dict[str, Any]:
+    """离线读取 `.eprj3` / `.eprj2`，返回指定（默认第一块）PCB 的板图快照（只读）。
 
     失败时抛 LocalProjectError，由服务端转成用户能看懂的提示。
     """
@@ -1095,9 +1101,9 @@ def load_local_project(project_path: str | Path) -> dict[str, Any]:
         raise LocalProjectError(f"工程文件不存在：{p}", "NOT_FOUND")
     ext = p.suffix.lower()
     if ext == ".eprj3":
-        raw, meta = _load_eprj3(p)
+        raw, meta = _load_eprj3(p, pcb_uuid)
     elif ext == ".eprj2":
-        raw, meta = _load_eprj2(p)
+        raw, meta = _load_eprj2(p, pcb_uuid)
     else:
         raise LocalProjectError(
             f"暂只支持离线解析 .eprj3 与 .eprj2 工程文件（当前：{p.suffix or '无扩展名'}）。"

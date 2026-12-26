@@ -4,6 +4,31 @@
 > 仓库：https://github.com/B612-shelter/PCB_Copilot
 > 本文件按版本持续记录迭代内容，配合 GitHub 提交历史作为连续开发记录。
 
+## 2026-12-26 · v0.3.24 — 分析视图更名 PCB，新增左侧原理图只读对照与多原理图 / 多 PCB 切换
+
+- **需求背景**：用户希望工作台与嘉立创 EDA 并行、帮助加速使用嘉立创而不是替代它。板图工作区的「分析视图」更名为「PCB」，并在左侧新增「原理图」只读对照界面；同一工程可能存在多个原理图、多个图页和多个 PCB，需要都能切换查看。
+- **原理图解析（新增 `core/schematic.py`）**：
+  - `list_local_documents(project_path)`：`.eprj3` 读取工程描述 JSON 的 `profile.pcbs / schematics / sheets` 并定位 `sch/<原理图>/<图页>.esch2`；`.eprj2` 只读打开 SQLite `projects.boards`、`schematics`、`documents`，兼容旧版 V2 数组日志与 V3 日志。
+  - `load_local_sheet(project_path, sheet_uuid)`：V3 `.esch2` 解析 `SCH_PAGE / COMPONENT / ATTRIBUTE / LINE / WIRE / SYMBOL / RECT / POLY / ARC / PIN`；旧版 V2 解析页面 `COMPONENT / WIRE / ATTR / TEXT / POLY` 并读取 `components` 表中 `docType=2` 的 SYMBOL 图形；统一输出只读 2D 页面数据（bounds、wires、shapes、pins、texts、components、stats）。V2 页面说明文字按左对齐绘制，避免说明文字覆盖电路。
+  - `normalize_live_schematic(raw, sheet)`：把嘉立创实时捕获数据归一化为同一结构；`empty_schematic()` 提供无数据占位与中文提示。
+- **离线多 PCB（`core/local_project.py`）**：`_load_eprj3` / `_load_eprj2` / `load_local_project` 新增可选 `pcb_uuid`，按所选 PCB 重新解析，保留当前工程其它 PCB 文档。
+- **嘉立创实时文档与原理图（`core/jlc.py`、`core/jlc_docs.js`、`core/jlc_schematic.js`、`core/jlc_snapshot.js`）**：
+  - 新增 `list_docs(session_id)`：通过 `dmt_Pcb.getAllPcbsInfo()`、`dmt_Schematic.getAllSchematicsInfo()`、`dmt_Schematic.getAllSchematicPagesInfo()` 读取实时工程的全部 PCB、原理图与图页（均为只读，对 BETA 接口做安全包装）。
+  - 新增 `capture_schematic(session_id, page_uuid)`：打开指定图页后读取 `sch_PrimitiveComponent / Wire / Text / Rectangle / Circle / Polygon / Arc` 及引脚；兼容嘉立创 `Wire.getState_Line()` 返回扁平坐标数组 `[x1,y1,x2,y2,...]`，并识别无位号电源 / 网络标签（VIN、GND、+3.3V 等）为符号 + 文本而非元件框；引脚按外端点向主体方向收回绘制。
+  - `sync_board()` 支持 `pcb_uuid`，通过 `jlc_snapshot.js` 顶部 `PREFERRED_PCB_UUID` 选择指定 PCB。
+- **服务端接口（`core/server.py`）**：新增 `AppContext._normalize_live_docs / project_docs() / schematic_page(page_uuid) / select_pcb(pcb_uuid)`；`load_local()` 支持 `pcb_uuid`；新增 `GET /api/project/docs`、`GET /api/schematic?sheet=<uuid>`、`POST /api/board/select`；`POST /api/local/open` 接受可选 `pcb_uuid` 并返回 `docs`。
+- **前端双文档工作区（`static/index.html` / `static/app.css` / `static/app.js`）**：
+  - 板图工作区顶部新增分段切换「原理图 / PCB」（默认 PCB）；PCB 模式为左「原理图」右「PCB」分栏（约 44% / 56%），工具栏新增「收起原理图 / 展开原理图」按钮；「原理图」模式为全宽单页查看。
+  - 新增 `SchematicViewer`：支持适配窗口、滚轮缩放、拖拽平移、双击重新适配、屏幕坐标渲染图页边框 / 符号 / 导线 / 引脚 / 文字；缩小时自动隐藏次级文字避免重叠；切换模式或改变分栏宽度时自动重新适配。
+  - 原理图面板顶部下拉按原理图分组列出图页（多原理图显示多个 `optgroup`），刷新按钮重新读取当前图页；PCB 面板顶部下拉列出工程全部 PCB，多 PCB 时可切换，离线工程调用 `/api/board/select` 重新解析所选 PCB，实时工程由工作台在嘉立创中打开并同步所选 PCB；单 PCB 时下拉禁用并显示「1 块 PCB」。
+  - 同步板图、重新读取本地工程、切换工程后自动刷新文档清单与原理图；打开板图时显示「正在读取原理图…」加载态；`updateCanvasChrome` 文案由「分析重绘」改为「PCB 分析」。
+- **实测**：
+  - 真实嘉立创会话（MP4560-DCDC模块_copy）：`/api/project/docs` 返回 1 块 PCB、1 个原理图 Schematic1 的 P1；`/api/schematic` 实时捕获 26 元件 / 102 导线 / 64 引脚 / 53 文本，铺铜与 PCB 分析视图正常，页面控制台 `errors=[]`；1600×1000 下分栏、原理图全宽、PCB 收起侧栏均通过截图核对。
+  - 官方 `eprj3-example.eprj3`（3 图页 P1/P2/P3）：界面下拉正确分组列出 P1/P2/P3 并逐页切换，P2 正确绘制 VCC / R5 / R6 / C3 / L3 / GND 真实符号。
+  - `.eprj2` 快速入门示例：58 元件 / 97 导线原理图可打开并与离线 PCB 分屏显示；旧版说明文字按左对齐不再压住电路。
+  - 合成验证工程：2 个原理图（Schematic1 3 图页 + Schematic2 1 图页）下拉显示 2 个分组；2 块 PCB 下拉可切换并重新解析，`/api/board/select` 返回所选 PCB 且文档清单同步更新。
+  - 已知边界：当前真实工程只有 1 块 PCB，实时「多 PCB 切换」与 `dmt_Schematic` / `sch_Primitive*` 多图页行为尚未在真实多文档工程中逐一实测；接口均做失败降级，不影响当前 PCB 分析。实时原理图以工作台可读的图元近似绘制（器件体、引脚、导线、网络标签、说明文字），不替代嘉立创 EDA 原始符号库与交互编辑。`APP_VERSION` 升至 `0.3.24`，`README.md`、`CHANGELOG.md` 同步更新并推送 GitHub。
+
 ## 2026-12-26 · v0.3.23 — AI 副驾接入立创商城 MCP：实时查价、库存状态、参数、替代料与规格书
 
 - **需求背景**：用户此前已把立创商城接在库存工作区「立创核验」里，但右侧 AI 副驾还不能直接调用立创商城 MCP。本版复用现有 OAuth 授权，把立创商城 4 个只读工具挂到 AI 副驾工具链，聊天里即可查价格、库存状态、封装、关键参数、替代料和规格书。

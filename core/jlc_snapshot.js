@@ -11,11 +11,18 @@ const safe = async (fn, fallback) => {
   }
 };
 
+const PREFERRED_PCB_UUID = "";
+
 let project = await safe(() => eda.dmt_Project.getCurrentProjectInfo(), null);
 let pcb = await safe(() => eda.dmt_Pcb.getCurrentPcbInfo(), null);
 if (!pcb) {
   const list = await safe(() => eda.dmt_Pcb.getAllPcbsInfo(), []);
   pcb = (list || [])[0] || null;
+}
+if (PREFERRED_PCB_UUID) {
+  const allPcbs = await safe(() => eda.dmt_Pcb.getAllPcbsInfo(), []);
+  const chosen = (allPcbs || []).find((x) => String(x && x.uuid || '') === PREFERRED_PCB_UUID);
+  if (chosen) pcb = chosen;
 }
 if (!pcb) {
   throw new Error('当前工程里没有找到 PCB 文档，请先在嘉立创 EDA 中打开或创建一块 PCB。');

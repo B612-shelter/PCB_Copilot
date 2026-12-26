@@ -136,33 +136,72 @@
         <div class="stage-toolbar">
           <div class="toolbar-left">
             <div class="segmented" id="viewModeSeg">
-              <button type="button" data-mode="analysis" class="active"><svg class="ic"><use href="#i-layers"/></svg>分析视图</button>
+              <button type="button" data-mode="schematic"><svg class="ic"><use href="#i-file"/></svg>原理图</button>
+              <button type="button" data-mode="pcb" class="active"><svg class="ic"><use href="#i-board"/></svg>PCB</button>
             </div>
-            <span class="toolbar-note" id="stageModeNote">实时重绘 · 可点选 / 高亮</span>
+            <span class="toolbar-note" id="stageModeNote">与嘉立创 EDA 并行 · 原理图只读对照 / PCB 同步</span>
           </div>
           <div class="toolbar-right">
+            <button class="btn ghost sm" id="btnToggleSchematic" type="button" title="收起 / 展开左侧原理图对照"><svg class="ic"><use href="#i-file"/></svg><span>收起原理图</span></button>
             <button class="btn ghost sm" id="btnSyncBoard" type="button" title="从嘉立创 EDA 重新同步板图"><svg class="ic"><use href="#i-refresh"/></svg><span>同步板图</span></button>
           </div>
         </div>
-        <div class="canvas-wrap" id="canvasWrap">
-          <canvas id="pcbCanvas"></canvas>
-          <div class="canvas-source-chip" id="canvasSourceChip"></div>
-          <div class="pour-legend hidden" id="pourLegend"></div>
-          <div class="canvas-tooltip hidden" id="canvasTooltip"></div>
-          <div class="canvas-zoom">
-            <button type="button" id="btnZoomIn" title="放大"><svg class="ic"><use href="#i-plus"/></svg></button>
-            <button type="button" id="btnZoomOut" title="缩小"><svg class="ic"><use href="#i-minus"/></svg></button>
-            <button type="button" id="btnZoomFit" title="适应板框"><svg class="ic"><use href="#i-fit"/></svg></button>
-          </div>
-          <div class="canvas-hud">
-            <span id="hudCoords">X — · Y —</span><i></i><span id="hudZoom">缩放 —</span><i></i><span id="hudLayers">—</span>
-          </div>
-          <div class="canvas-hint" id="canvasHint">滚轮缩放 · 拖拽平移 · 点击选中器件</div>
-          <div class="stage-loading hidden" id="stageLoading">
-            <div class="loader-ring"></div>
-            <strong id="stageLoadingTitle">正在同步板图…</strong>
-            <span id="stageLoadingSub">读取器件、网络、走线与 DRC 数据</span>
-          </div>
+        <div class="doc-workspace" id="docWorkspace">
+          <section class="doc-pane schematic-pane" id="schematicPane">
+            <div class="pane-head">
+              <div class="pane-title"><svg class="ic"><use href="#i-file"/></svg><span>原理图</span><em>只读对照</em></div>
+              <div class="pane-tools">
+                <select id="schDocSelect" class="doc-select" title="选择原理图 / 图页"></select>
+                <button type="button" class="pane-icon-btn" id="btnRefreshSch" title="重新读取当前图页"><svg class="ic"><use href="#i-refresh"/></svg></button>
+              </div>
+            </div>
+            <div class="sch-wrap" id="schWrap">
+              <canvas id="schCanvas"></canvas>
+              <div class="sch-chip" id="schChip">原理图</div>
+              <div class="sch-empty hidden" id="schEmpty">
+                <svg class="ic"><use href="#i-file"/></svg>
+                <strong>暂无可显示的原理图</strong>
+                <span id="schEmptyText">连接嘉立创工程或打开本地工程后，可在这里对照查看原理图。</span>
+              </div>
+              <div class="sch-zoom">
+                <button type="button" id="btnSchZoomIn" title="放大"><svg class="ic"><use href="#i-plus"/></svg></button>
+                <button type="button" id="btnSchZoomOut" title="缩小"><svg class="ic"><use href="#i-minus"/></svg></button>
+                <button type="button" id="btnSchZoomFit" title="适应图页"><svg class="ic"><use href="#i-fit"/></svg></button>
+              </div>
+              <div class="sch-hud" id="schHud">—</div>
+              <div class="sch-hint">滚轮缩放 · 拖拽平移</div>
+              <div class="sch-loading hidden" id="schLoading"><div class="loader-ring"></div><span>正在读取原理图…</span></div>
+            </div>
+          </section>
+          <section class="doc-pane pcb-pane" id="pcbPane">
+            <div class="pane-head pcb-pane-head">
+              <div class="pane-title"><svg class="ic"><use href="#i-board"/></svg><span>PCB</span><em>分析</em></div>
+              <div class="pane-tools">
+                <select id="pcbDocSelect" class="doc-select" title="选择 PCB 文档"></select>
+                <span class="pane-meta" id="pcbDocMeta"></span>
+              </div>
+            </div>
+            <div class="canvas-wrap" id="canvasWrap">
+              <canvas id="pcbCanvas"></canvas>
+              <div class="canvas-source-chip" id="canvasSourceChip"></div>
+              <div class="pour-legend hidden" id="pourLegend"></div>
+              <div class="canvas-tooltip hidden" id="canvasTooltip"></div>
+              <div class="canvas-zoom">
+                <button type="button" id="btnZoomIn" title="放大"><svg class="ic"><use href="#i-plus"/></svg></button>
+                <button type="button" id="btnZoomOut" title="缩小"><svg class="ic"><use href="#i-minus"/></svg></button>
+                <button type="button" id="btnZoomFit" title="适应板框"><svg class="ic"><use href="#i-fit"/></svg></button>
+              </div>
+              <div class="canvas-hud">
+                <span id="hudCoords">X — · Y —</span><i></i><span id="hudZoom">缩放 —</span><i></i><span id="hudLayers">—</span>
+              </div>
+              <div class="canvas-hint" id="canvasHint">滚轮缩放 · 拖拽平移 · 点击选中器件</div>
+              <div class="stage-loading hidden" id="stageLoading">
+                <div class="loader-ring"></div>
+                <strong id="stageLoadingTitle">正在同步板图…</strong>
+                <span id="stageLoadingSub">读取器件、网络、走线与 DRC 数据</span>
+              </div>
+            </div>
+          </section>
         </div>
       </div>
       <aside class="ai-panel" id="aiPanel">

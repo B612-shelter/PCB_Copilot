@@ -572,6 +572,68 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .stage-loading span { font-size: 12px; color: var(--muted); }
 .loader-ring { width: 34px; height: 34px; border-radius: 50%; border: 3px solid rgba(148, 163, 184, 0.18); border-top-color: var(--copper); animation: spin 0.8s linear infinite; }
 
+/* ---- 原理图 / PCB 双文档工作区 ---- */
+.doc-workspace { flex: 1; min-height: 0; min-width: 0; display: grid; grid-template-columns: minmax(240px, 44%) minmax(0, 1fr); gap: 10px; }
+.doc-workspace.mode-schematic { grid-template-columns: minmax(0, 1fr); }
+.doc-workspace.mode-schematic .pcb-pane { display: none; }
+.doc-workspace.sch-collapsed { grid-template-columns: minmax(0, 1fr); }
+.doc-workspace.sch-collapsed .schematic-pane { display: none; }
+.doc-pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 7px; }
+.pane-head { flex-shrink: 0; min-height: 30px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 2px; }
+.pane-title { display: inline-flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; font-weight: 680; color: #e5eefc; white-space: nowrap; }
+.pane-title .ic { width: 14px; height: 14px; color: var(--copper-2); }
+.pane-title em { font-style: normal; font-weight: 500; font-size: 10px; color: #6f819d; padding-left: 2px; }
+.pane-tools { display: flex; align-items: center; gap: 6px; min-width: 0; margin-left: auto; }
+.doc-select { height: 27px; max-width: 188px; min-width: 62px; border-radius: 8px; border: 1px solid var(--line); background: rgba(9, 16, 29, 0.86); color: #cfdcf0; font-size: 11px; padding: 0 22px 0 8px; outline: none; text-overflow: ellipsis; }
+.doc-select:focus { border-color: rgba(255, 159, 67, 0.5); }
+.pane-icon-btn { width: 27px; height: 27px; flex-shrink: 0; border-radius: 8px; border: 1px solid var(--line); background: rgba(9, 16, 29, 0.86); color: #9fb0ca; display: grid; place-items: center; transition: all 0.14s; }
+.pane-icon-btn:hover { color: #ffd0a0; border-color: rgba(255, 159, 67, 0.45); background: rgba(255, 159, 67, 0.1); }
+.pane-icon-btn .ic { width: 13px; height: 13px; }
+.pane-meta { font: 500 10px var(--mono); color: #6f819d; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 150px; }
+.pcb-pane .canvas-wrap { flex: 1; min-height: 0; }
+
+.sch-wrap {
+  position: relative; flex: 1; min-height: 0; border-radius: 16px; overflow: hidden;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background:
+    radial-gradient(80% 70% at 50% 42%, rgba(22, 34, 58, 0.82) 0%, rgba(9, 17, 31, 0.95) 58%, #060d19 100%);
+  box-shadow: 0 20px 46px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+.sch-wrap::after { content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 1; box-shadow: inset 0 0 70px rgba(2, 6, 14, 0.5); border-radius: 16px; }
+#schCanvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; z-index: 2; touch-action: none; cursor: grab; outline: none; }
+#schCanvas.dragging { cursor: grabbing; }
+.sch-chip {
+  position: absolute; top: 11px; left: 11px; z-index: 5; pointer-events: none;
+  display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; border-radius: 999px;
+  background: rgba(8, 14, 26, 0.78); border: 1px solid var(--line); backdrop-filter: blur(8px);
+  font-size: 10.5px; color: #bfcde3; white-space: nowrap; max-width: calc(100% - 22px); overflow: hidden; text-overflow: ellipsis;
+}
+.sch-chip b { color: #f1f6fe; font-weight: 600; }
+.sch-chip .sep { color: #56657f; }
+.sch-empty {
+  position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+  padding: 22px 18px; text-align: center; background: rgba(7, 13, 24, 0.56); backdrop-filter: blur(3px);
+}
+.sch-empty.hidden { display: none; }
+.sch-empty > .ic { width: 28px; height: 28px; color: #637692; }
+.sch-empty strong { font-size: 12.5px; color: #dfe8f7; }
+.sch-empty span { font-size: 11px; line-height: 1.6; color: #7f92af; max-width: 250px; }
+.sch-zoom { position: absolute; right: 10px; bottom: 38px; z-index: 6; display: flex; flex-direction: column; gap: 5px; }
+.sch-zoom button { width: 29px; height: 29px; border-radius: 8px; border: 1px solid var(--line); background: rgba(9, 16, 29, 0.84); color: #b6c5dc; display: grid; place-items: center; backdrop-filter: blur(8px); transition: all 0.14s; }
+.sch-zoom button:hover { color: #ffd0a0; border-color: rgba(255, 159, 67, 0.45); background: rgba(255, 159, 67, 0.1); }
+.sch-zoom button .ic { width: 14px; height: 14px; }
+.sch-hud {
+  position: absolute; left: 10px; bottom: 10px; z-index: 5; pointer-events: none;
+  display: inline-flex; align-items: center; height: 23px; padding: 0 8px; border-radius: 7px;
+  background: rgba(8, 14, 26, 0.74); border: 1px solid var(--line);
+  font: 500 9.5px var(--mono); color: #a7b8d2; backdrop-filter: blur(6px); white-space: nowrap; max-width: calc(100% - 56px); overflow: hidden; text-overflow: ellipsis;
+}
+.sch-hint { position: absolute; right: 10px; bottom: 13px; z-index: 5; pointer-events: none; font-size: 10px; color: #5b6b86; white-space: nowrap; }
+.sch-loading { position: absolute; inset: 0; z-index: 9; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 9px; background: rgba(6, 11, 20, 0.72); backdrop-filter: blur(4px); font-size: 11.5px; color: #a9bad3; }
+.sch-loading.hidden { display: none; }
+.sch-loading .loader-ring { width: 28px; height: 28px; }
+.view-board.active .toolbar-right { flex-shrink: 0; }
+
 /* 选中信息条 */
 .inspector-bar {
   flex-shrink: 0; min-height: 64px; border-radius: 14px; border: 1px solid var(--line);

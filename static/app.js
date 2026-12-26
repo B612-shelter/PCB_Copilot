@@ -127,7 +127,15 @@
     jlc: { installed: false, sessions: [], attached_session: null, connected: false, recent_projects: [], version: '', exe_path: '', mcp: null, easyeda_skill: null, allow_ai_writes: true },
     view: 'overview',
     viewer: null,
+    schViewer: null,
     ui: {
+      docs: null,
+      docsLoading: false,
+      docsSeq: 0,
+      schSheet: '',
+      schSeq: 0,
+      schMode: 'pcb',
+      schCollapsed: false,
       changes: { byId: {}, order: [] },
       changeBusy: {},
       mcpBusy: false,
@@ -1566,6 +1574,7 @@
     renderAiChrome();
     updateCanvasChrome();
     updateTopbar();
+    maybeRefreshDocsForBoard();
     onProjectMaybeChanged();
   }
 
@@ -1585,7 +1594,17 @@
     renderAiChrome();
     updateCanvasChrome();
     updateTopbar();
+    maybeRefreshDocsForBoard();
     onProjectMaybeChanged();
+  }
+
+  function maybeRefreshDocsForBoard() {
+    const snap = getSnap() || {};
+    const key = [snap.source || '', snap.project_path || '', snap.project_uuid || '', snap.pcb_uuid || ''].join('|');
+    if (S.ui.boardDocKey === key) return;
+    S.ui.boardDocKey = key;
+    renderDocSelectors();
+    refreshProjectDocs().catch(() => {});
   }
 
   async function refreshBoardFromServer({ fit = false } = {}) {
@@ -2150,6 +2169,465 @@
     box.innerHTML = skillConstraintHtml();
   }
 
+  // ========================================================================
+  // 原理图只读查看器（左侧对照）
+  // ========================================================================
+  class SchematicViewer {
+    constructor(canvas, wrap) {
+      this.canvas = canvas;
+      this.wrap = wrap;
+      this.ctx = canvas ? canvas.getContext('2d') : null;
+      this.data = null;
+      this.cssW = 0; this.cssH = 0; this.dpr = 1;
+      this.view = { s: 1, ox: 0, oy: 0, fit: 1 };
+      this._fitted = false;
+      this.drag = null;
+      if (canvas) {
+        this._bind();
+        try {
+          this.ro = new ResizeObserver(() => this.resize());
+          this.ro.observe(wrap);
+        } catch (e) { /* ignore */ }
+      }
+    }
+
+    setPage(payload, { fit = true } = {}) {
+      this.data = payload && payload.page ? payload : null;
+      if (fit) this._fitted = false;
+      if (this.cssW > 0) {
+        if (!this._fitted) this.fit(); else this.draw();
+      }
+      this._updateChrome();
+    }
+
+    resize() {
+      if (!this.canvas || !this.wrap) return;
+      const cw = this.wrap.clientWidth, ch = this.wrap.clientHeight;
+      if (cw < 10 || ch < 10) return;
+      if (cw === this.cssW && ch === this.cssH) return;
+      const oldW = this.cssW, oldH = this.cssH;
+      this.cssW = cw; this.cssH = ch;
+      this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+      this.canvas.width = Math.round(cw * this.dpr);
+      this.canvas.height = Math.round(ch * this.dpr);
+      if (!this._fitted) { if (this.data) this.fit(); }
+      else {
+        this.view.ox += (cw - oldW) / 2;
+        this.view.oy += (ch - oldH) / 2;
+        this.draw(); this._updateChrome();
+      }
+    }
+
+    onShow(refit = false) {
+      this.resize();
+      if ((refit || !this._fitted) && this.data) this.fit();
+      else { this.draw(); this._updateChrome(); }
+    }
+
+    _bounds() {
+      const p = this.data?.page;
+      const b = p?.bounds;
+      if (Array.isArray(b) && b.length === 4) {
+        return { minX: Number(b[0]) || 0, minY: Number(b[1]) || 0, maxX: Number(b[2]) || 100, maxY: Number(b[3]) || 100 };
+      }
+      return { minX: 0, minY: 0, maxX: 100, maxY: 100 };
+    }
+
+    fit() {
+      if (!this.data || !this.canvas || this.cssW < 10 || this.cssH < 10) return;
+      const b = this._bounds();
+      const bw = Math.max(b.maxX - b.minX, 1), bh = Math.max(b.maxY - b.minY, 1);
+      const pad = Math.min(40, Math.max(14, Math.min(this.cssW, this.cssH) * 0.07));
+      const s = Math.max(0.0005, Math.min((this.cssW - pad * 2) / bw, (this.cssH - pad * 2) / bh));
+      const ox = (this.cssW - bw * s) / 2 - b.minX * s;
+      const oy = (this.cssH - bh * s) / 2 - b.minY * s;
+      this.view.fit = s; this.view.s = s; this.view.ox = ox; this.view.oy = oy;
+      this._fitted = true;
+      this.draw(); this._updateChrome();
+    }
+
+    zoomBy(factor, cx = null, cy = null) {
+      if (!this.data || this.cssW < 10) return;
+      const mx = cx == null ? this.cssW / 2 : cx;
+      const my = cy == null ? this.cssH / 2 : cy;
+      const old = this.view.s;
+      const ns = clamp(old * factor, Math.max(0.02, this.view.fit * 0.15), this.view.fit * 40);
+      if (Math.abs(ns - old) < 1e-9) return;
+      const wx = (mx - this.view.ox) / old, wy = (my - this.view.oy) / old;
+      this.view.s = ns;
+      this.view.ox = mx - wx * ns;
+      this.view.oy = my - wy * ns;
+      this.draw(); this._updateChrome();
+    }
+
+    _screen(x, y) {
+      return [Number(x || 0) * this.view.s + this.view.ox, Number(y || 0) * this.view.s + this.view.oy];
+    }
+
+    draw() {
+      const ctx = this.ctx;
+      if (!ctx || !this.canvas) return;
+      const W = this.cssW, H = this.cssH;
+      if (W < 4 || H < 4) return;
+      ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      ctx.clearRect(0, 0, W, H);
+      if (!this.data || !this.data.available) return;
+      const p = this.data.page || {};
+      const s = this.view.s;
+      const P = (x, y) => this._screen(x, y);
+
+      // 图页边框
+      const fr = p.frame;
+      if (fr && fr.x1 != null) {
+        const a = P(fr.x1, fr.y1), b = P(fr.x2, fr.y2);
+        ctx.save();
+        ctx.strokeStyle = 'rgba(120, 145, 180, 0.22)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([5, 5]);
+        ctx.strokeRect(a[0], a[1], b[0] - a[0], b[1] - a[1]);
+        ctx.restore();
+      }
+
+      // 图元形状（元件符号）
+      for (const sh of (p.shapes || [])) {
+        ctx.save();
+        ctx.strokeStyle = sh.stroke || '#9fb0c7';
+        ctx.fillStyle = sh.fill || 'transparent';
+        ctx.lineWidth = Math.max(1, Math.min(2.4, Number(sh.width || 1.3) * Math.max(0.8, Math.min(1.6, s * 0.55))));
+        ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+        if (sh.type === 'rect') {
+          const a = P(sh.x1, sh.y1), b = P(sh.x2, sh.y2);
+          const rx = Math.min(2, Math.abs(b[0] - a[0]) / 2), ry = Math.min(2, Math.abs(b[1] - a[1]) / 2);
+          if (sh.fill && sh.fill !== 'transparent') {
+            ctx.fillStyle = sh.fill; ctx.beginPath(); ctx.roundRect(a[0], a[1], b[0] - a[0], b[1] - a[1], Math.min(rx, ry)); ctx.fill();
+          }
+          ctx.strokeRect(a[0], a[1], b[0] - a[0], b[1] - a[1]);
+        } else if (sh.type === 'poly') {
+          const pts = (sh.points || []).map((q) => P(q[0], q[1]));
+          if (pts.length < 2) { ctx.restore(); continue; }
+          ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
+          for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+          if (sh.closed) ctx.closePath();
+          if (sh.fill && sh.fill !== 'transparent') { ctx.fillStyle = sh.fill; ctx.fill(); }
+          ctx.stroke();
+        } else if (sh.type === 'circle') {
+          const c = P(sh.cx, sh.cy); const r = Math.max(1, Number(sh.r || 1) * s);
+          ctx.beginPath(); ctx.arc(c[0], c[1], r, 0, PI2);
+          if (sh.fill && sh.fill !== 'transparent') { ctx.fillStyle = sh.fill; ctx.fill(); }
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // 导线
+      ctx.save();
+      ctx.strokeStyle = '#73c6f0';
+      ctx.lineWidth = Math.max(1.1, Math.min(2.2, s * 0.55 + 0.7));
+      ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      ctx.beginPath();
+      for (const w of (p.wires || [])) {
+        if (!Array.isArray(w) || w.length < 4) continue;
+        const a = P(w[0], w[1]), b = P(w[2], w[3]);
+        ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      // 引脚
+      ctx.save();
+      for (const pin of (p.pins || [])) {
+        const a = P(pin.x, pin.y), b = P(pin.x2, pin.y2);
+        ctx.strokeStyle = '#d8a56d';
+        ctx.lineWidth = Math.max(1.1, Math.min(2.2, s * 0.5 + 0.7));
+        ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+        ctx.fillStyle = '#f0b77d';
+        ctx.beginPath(); ctx.arc(a[0], a[1], 2.0, 0, PI2); ctx.fill();
+      }
+      ctx.restore();
+
+      // 文字（屏幕像素字号，缩小时保持可读）
+      const drawText = (t) => {
+        const txt = String(t.text || '').trim();
+        if (!txt) return;
+        const at = P(t.x, t.y);
+        if (at[0] < -160 || at[0] > W + 160 || at[1] < -60 || at[1] > H + 60) return;
+        if (t.kind === 'value' && s < 0.55) return;
+        if (t.kind === 'ref' && s < 0.26) return;
+        if (t.kind === 'net' && s < 0.26) return;
+        const size = Math.max(6.2, Math.min(23, Number(t.size || 8) * s * 1.08));
+        ctx.save();
+        ctx.font = `${t.kind === 'ref' ? '600 ' : ''}${size.toFixed(1)}px ${FONT_SANS}`;
+        ctx.fillStyle = t.color || (t.kind === 'net' ? '#7dd3fc' : '#dbe6f7');
+        ctx.textBaseline = 'middle';
+        const align = String(t.align || 'CENTER_MIDDLE');
+        const left = align.startsWith('LEFT');
+        ctx.textAlign = left ? 'left' : 'center';
+        const rot = Number(t.rotation || 0) * Math.PI / 180;
+        if (Math.abs(rot) > 0.001) {
+          ctx.translate(at[0], at[1]); ctx.rotate(rot);
+          ctx.fillText(txt, 0, 0);
+        } else {
+          ctx.fillText(txt, at[0], at[1]);
+        }
+        ctx.restore();
+      };
+      for (const t of (p.texts || [])) drawText(t);
+    }
+
+    _updateChrome() {
+      const hud = $('#schHud'), chip = $('#schChip'), empty = $('#schEmpty'), emptyText = $('#schEmptyText'), loading = $('#schLoading');
+      const available = !!(this.data && this.data.available);
+      if (empty) empty.classList.toggle('hidden', available);
+      if (emptyText && !available) emptyText.textContent = (this.data && this.data.note) || '连接嘉立创工程或打开本地工程后，可在这里对照查看原理图。';
+      if (loading && !S.ui.docsLoading && !S.ui.schLoading) loading.classList.add('hidden');
+      const sh = this.data?.sheet || {};
+      const pg = this.data?.page || {};
+      const st = pg.stats || {};
+      if (chip) {
+        const label = sh.label || [sh.schematic_name, sh.title].filter(Boolean).join(' · ') || sh.title || '原理图';
+        const src = this.data?.source === 'jlc' ? '嘉立创实时' : (this.data?.source === 'local' ? '本地只读' : '');
+        chip.innerHTML = `<b>${esc(label)}</b>${src ? `<span class="sep">·</span><span>${esc(src)}</span>` : ''}`;
+      }
+      if (hud) {
+        const zoom = this.view.fit > 0 ? Math.round(this.view.s / this.view.fit * 100) : 0;
+        hud.textContent = available ? `${st.components ?? 0} 元件 · ${st.wires ?? 0} 导线 · ${zoom}%` : '—';
+      }
+    }
+
+    _bind() {
+      const c = this.canvas;
+      c.addEventListener('wheel', (e) => {
+        if (!this.data) return;
+        e.preventDefault();
+        const rect = c.getBoundingClientRect();
+        const factor = Math.exp(-e.deltaY * 0.0014);
+        this.zoomBy(factor, e.clientX - rect.left, e.clientY - rect.top);
+      }, { passive: false });
+      c.addEventListener('pointerdown', (e) => {
+        if (!this.data || e.button !== 0) return;
+        c.setPointerCapture?.(e.pointerId);
+        this.drag = { x: e.clientX, y: e.clientY, ox: this.view.ox, oy: this.view.oy };
+        c.classList.add('dragging');
+      });
+      c.addEventListener('pointermove', (e) => {
+        if (!this.drag) return;
+        this.view.ox = this.drag.ox + (e.clientX - this.drag.x);
+        this.view.oy = this.drag.oy + (e.clientY - this.drag.y);
+        this.draw();
+      });
+      const endDrag = (e) => {
+        if (!this.drag) return;
+        this.drag = null;
+        c.classList.remove('dragging');
+        try { c.releasePointerCapture?.(e.pointerId); } catch (_) { /* ignore */ }
+      };
+      c.addEventListener('pointerup', endDrag);
+      c.addEventListener('pointercancel', endDrag);
+      c.addEventListener('dblclick', () => this.fit());
+    }
+  }
+
+  function docsSignature(docs) {
+    if (!docs) return '';
+    return [
+      docs.source || docs.format || '',
+      docs.project_uuid || '',
+      docs.file_path || '',
+      ...(docs.pcbs || []).map((p) => p.uuid),
+      ...(docs.sheets || []).map((s) => s.uuid),
+    ].join('|');
+  }
+
+  function renderDocSelectors() {
+    const docs = S.ui.docs || {};
+    const snap = getSnap() || {};
+    const pcbs = docs.pcbs || [];
+    const pcbSel = $('#pcbDocSelect');
+    const meta = $('#pcbDocMeta');
+    if (pcbSel) {
+      if (!pcbs.length) {
+        pcbSel.innerHTML = '<option value="">当前快照（未列出多 PCB）</option>';
+        pcbSel.disabled = true;
+      } else {
+        pcbSel.innerHTML = pcbs.map((p) => {
+          const board = p.board ? `${p.board} / ` : '';
+          return `<option value="${esc(p.uuid)}">${esc(board + (p.title || p.name || 'PCB'))}</option>`;
+        }).join('');
+        const active = String(docs.current_pcb_uuid || snap.pcb_uuid || '');
+        const found = pcbs.find((p) => String(p.uuid) === active);
+        if (found) pcbSel.value = active;
+        else if (pcbs[0]) pcbSel.value = pcbs[0].uuid;
+        pcbSel.disabled = pcbs.length <= 1 || docs.source === 'cached' || (!docs.source && !docs.format);
+      }
+    }
+    if (meta) {
+      if (docs.source === 'local') meta.textContent = `${pcbs.length} 块 PCB · 离线只读`;
+      else if (docs.source === 'jlc') meta.textContent = `${pcbs.length} 块 PCB · 实时`;
+      else meta.textContent = '缓存快照';
+    }
+
+    const sheets = docs.sheets || [];
+    const schSel = $('#schDocSelect');
+    if (schSel) {
+      if (!sheets.length) {
+        schSel.innerHTML = '<option value="">暂无原理图</option>';
+        schSel.disabled = true;
+      } else {
+        const groups = docs.schematics || [];
+        const known = new Set();
+        let html = '';
+        for (const g of groups) {
+          const gs = (g.sheets || []).filter((s) => s.uuid);
+          if (!gs.length) continue;
+          known.add(g.uuid);
+          html += `<optgroup label="${esc(g.name || '原理图')}">` + gs.map((s) =>
+            `<option value="${esc(s.uuid)}">${esc(s.title || s.name || '图页')}</option>`
+          ).join('') + '</optgroup>';
+        }
+        const rest = sheets.filter((s) => s.uuid && !known.has(s.schematic_uuid));
+        if (rest.length) {
+          html += '<optgroup label="其他图页">' + rest.map((s) =>
+            `<option value="${esc(s.uuid)}">${esc((s.schematic_name ? s.schematic_name + ' · ' : '') + (s.title || s.name || '图页'))}</option>`
+          ).join('') + '</optgroup>';
+        }
+        schSel.innerHTML = html || '<option value="">暂无原理图</option>';
+        const cur = sheets.find((s) => String(s.uuid) === String(S.ui.schSheet || ''));
+        if (cur) schSel.value = cur.uuid;
+        else if (sheets[0]) schSel.value = sheets[0].uuid;
+        schSel.disabled = sheets.length <= 1;
+      }
+    }
+  }
+
+  async function loadSchematic(sheetId) {
+    const target = String(sheetId || '').trim();
+    if (!target) {
+      S.ui.schSheet = '';
+      S.ui.schLoading = false;
+      $('#schLoading')?.classList.add('hidden');
+      if (S.schViewer) {
+        S.schViewer.data = null;
+        S.schViewer._updateChrome();
+      }
+      return;
+    }
+    S.ui.schSheet = target;
+    S.ui.schLoading = true;
+    const seq = ++S.ui.schSeq;
+    const loadEl = $('#schLoading');
+    if (loadEl) loadEl.classList.remove('hidden');
+    try {
+      const data = await apiGet('/api/schematic?sheet=' + encodeURIComponent(target));
+      if (seq !== S.ui.schSeq) return;
+      if (S.schViewer) S.schViewer.setPage(data || {}, { fit: true });
+      const sel = $('#schDocSelect');
+      if (sel && target) sel.value = target;
+    } catch (err) {
+      if (seq !== S.ui.schSeq) return;
+      if (S.schViewer) S.schViewer.setPage({ available: false, source: '', sheet: {}, note: '加载原理图失败：' + (err.message || String(err)) }, { fit: true });
+    } finally {
+      if (seq === S.ui.schSeq) {
+        S.ui.schLoading = false;
+        if (loadEl) loadEl.classList.add('hidden');
+      }
+    }
+  }
+
+  async function refreshProjectDocs({ forceSchematic = false } = {}) {
+    const seq = ++S.ui.docsSeq;
+    S.ui.docsLoading = true;
+    const spin = $('#schLoading');
+    spin?.classList.remove('hidden');
+    try {
+      const docs = await apiGet('/api/project/docs');
+      if (seq !== S.ui.docsSeq) return;
+      if (!docs || docs.ok === false) throw new Error(docs?.error?.message || '读取工程文档清单失败');
+      S.ui.docsLoading = false;
+      S.ui.docs = docs;
+      renderDocSelectors();
+      const sig = docsSignature(docs);
+      const docChanged = sig !== S.ui.docsSig;
+      S.ui.docsSig = sig;
+      const sheets = docs.sheets || [];
+      const still = sheets.find((s) => String(s.uuid) === String(S.ui.schSheet || ''));
+      const next = still || sheets[0] || null;
+      if (!next) {
+        await loadSchematic('');
+        return;
+      }
+      if (forceSchematic || docChanged || !still) {
+        await loadSchematic(next.uuid);
+      } else if (S.schViewer && !S.schViewer.data) {
+        await loadSchematic(next.uuid);
+      }
+    } catch (err) {
+      if (seq !== S.ui.docsSeq) return;
+      S.ui.docsLoading = false;
+      S.ui.docs = { ok: true, source: 'cached', pcbs: [], schematics: [], sheets: [], note: '读取工程文档清单失败：' + (err.message || String(err)) };
+      renderDocSelectors();
+      if (S.schViewer) S.schViewer.setPage({ available: false, source: '', sheet: {}, note: '读取工程文档清单失败：' + (err.message || String(err)) }, { fit: true });
+    }
+  }
+
+  function applyBoardMode() {
+    const ws = $('#docWorkspace');
+    if (!ws) return;
+    const mode = S.ui.schMode === 'schematic' ? 'schematic' : 'pcb';
+    ws.classList.toggle('mode-schematic', mode === 'schematic');
+    ws.classList.toggle('mode-pcb', mode === 'pcb');
+    ws.classList.toggle('sch-collapsed', mode === 'pcb' && !!S.ui.schCollapsed);
+    $$('#viewModeSeg button').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
+    const tg = $('#btnToggleSchematic');
+    if (tg) {
+      tg.classList.toggle('hidden', mode === 'schematic');
+      const sp = tg.querySelector('span');
+      if (sp) sp.textContent = S.ui.schCollapsed ? '展开原理图' : '收起原理图';
+      tg.title = S.ui.schCollapsed ? '在左侧展开原理图对照' : '收起左侧原理图，放大 PCB 视图';
+    }
+    const note = $('#stageModeNote');
+    if (note) {
+      note.textContent = mode === 'schematic'
+        ? '原理图只读对照 · 右侧可切回 PCB 分屏'
+        : (S.ui.schCollapsed ? 'PCB 全宽分析 · 与嘉立创 EDA 并行' : '与嘉立创 EDA 并行 · 左侧原理图对照 / 右侧 PCB 分析');
+    }
+    requestAnimationFrame(() => {
+      if (S.schViewer) S.schViewer.onShow(true);
+      if (S.viewer) { S.viewer.resize(); S.viewer.fit(false); }
+    });
+  }
+
+  function setBoardMode(mode) {
+    S.ui.schMode = mode === 'schematic' ? 'schematic' : 'pcb';
+    applyBoardMode();
+  }
+
+  async function selectPcbDoc(pcbUuid) {
+    const target = String(pcbUuid || '').trim();
+    const cur = String(getSnap()?.pcb_uuid || '');
+    if (!target || target === cur) return;
+    showStageLoading(true, '正在切换 PCB…', '在嘉立创 EDA 中打开并同步所选 PCB 文档');
+    try {
+      const res = await apiPost('/api/board/select', { pcb_uuid: target });
+      if (!res || !res.ok) throw new Error(res?.error?.message || '切换 PCB 失败');
+      if (res.jlc) S.jlc = { ...S.jlc, ...res.jlc };
+      if (res.docs) {
+        S.ui.docs = res.docs;
+        S.ui.docsSig = docsSignature(res.docs);
+        renderDocSelectors();
+        const s = res.board?.snapshot || {};
+        S.ui.boardDocKey = [s.source || '', s.project_path || '', s.project_uuid || '', s.pcb_uuid || ''].join('|');
+      }
+      applyBoardPayload(res.board, { fit: true });
+      const name = res.board?.snapshot?.board || res.board?.snapshot?.pcb_name || 'PCB';
+      toast(`已切换到「${name}」`, 'success', 3200);
+    } catch (err) {
+      toast('切换 PCB 失败：' + (err.message || String(err)), 'error', 5200);
+      renderDocSelectors();
+    } finally {
+      showStageLoading(false);
+    }
+  }
+
   function renderBoardSide() {
     const el = $('#boardSide');
     if (!el) return;
@@ -2274,10 +2752,8 @@
     const chip = $('#canvasSourceChip');
     if (chip) {
       chip.className = `canvas-source-chip ${src.cls}`;
-      chip.innerHTML = `<span class="dot"></span><b>${esc(snap.board || '未命名')}</b><span class="sep">·</span><span>${esc(src.text)} · 分析重绘</span>`;
+      chip.innerHTML = `<span class="dot"></span><b>${esc(snap.board || '未命名')}</b><span class="sep">·</span><span>${esc(src.text)} · PCB 分析</span>`;
     }
-    const note = $('#stageModeNote');
-    if (note) note.textContent = '实时重绘 · 可点选 / 高亮 / 标注';
     renderPourLegend();
     updateHudText();
   }
@@ -2736,7 +3212,7 @@
 
       <div class="connect-steps">
         <div class="cstep"><div class="cstep-num">01</div><div><div class="cstep-title">打开工程（可离线查看）</div><div class="cstep-desc">点「打开本地工程…」选择 <span class="mono">.eprj3</span> 或 <span class="mono">.eprj2</span> 即可直接离线查看板图、器件、网络、走线、过孔与铺铜（只读，无需启动嘉立创）；需要实时 DRC 或 AI 改板时，再用嘉立创 EDA 打开并连接。</div></div></div>
-        <div class="cstep"><div class="cstep-num">02</div><div><div class="cstep-title">连接嘉立创并同步板图（可选）</div><div class="cstep-desc">只离线查看可以跳过这一步。需要实时联动时，在连接中心点「连接嘉立创」挂接运行中的会话；工作台通过官方 CLI 读取最新器件、焊盘、网络、走线、铺铜与 DRC，并在分析视图里实时重绘。</div></div></div>
+        <div class="cstep"><div class="cstep-num">02</div><div><div class="cstep-title">连接嘉立创并同步板图（可选）</div><div class="cstep-desc">只离线查看可以跳过这一步。需要实时联动时，在连接中心点「连接嘉立创」挂接运行中的会话；工作台通过官方 CLI 读取最新器件、焊盘、网络、走线、铺铜与 DRC，并在 PCB 视图里实时重绘。</div></div></div>
         <div class="cstep"><div class="cstep-num">03</div><div><div class="cstep-title">与 AI 副驾协作</div><div class="cstep-desc">在板图右侧提问，AI 会自动选中器件、高亮网络、运行 DRC，并给出可执行的审查与改进建议。</div></div></div>
       </div>
     </div>`;
@@ -3913,7 +4389,7 @@ function constraintState() {
     // 本地离线工程：同步板图 = 重新读取磁盘上的工程文件（只读），不要求连接嘉立创 EDA
     const curSnap = getSnap();
     if (isLocalSnapshot(curSnap) && curSnap.project_path) {
-      return openLocalFromPath(curSnap.project_path, { from: 'sync', goBoard });
+      return openLocalFromPath(curSnap.project_path, { from: 'sync', goBoard, pcbUuid: curSnap.pcb_uuid || '' });
     }
     // 没有挂接会话但存在运行中的会话：自动挂接第一个，减少一次点击
     if (!S.jlc.attached_session) {
@@ -3944,10 +4420,11 @@ function constraintState() {
       syncBoardLoadingUI();
       S.board.snapshot = res.board.snapshot;
       S.board.state = { ...S.board.state, ...res.board.state };
-      // 同步完成后直接进入分析视图（只保留矢量分析视图）
+      // 同步完成后直接进入 PCB 分析视图（左侧保留原理图对照，可收起）
       if (res.jlc) S.jlc = { ...S.jlc, ...res.jlc };
       S.ui.netQuery = '';
       afterSnapshotChange({ fit: true });
+      refreshProjectDocs({ forceSchematic: true }).catch(() => {});
       const st = res.board.snapshot.stats || {};
       toast(`已同步「${res.board.snapshot.board}」：${st.components ?? 0} 个器件 / ${st.nets ?? 0} 个网络${Number(st.drc_issues || 0) > 0 ? ` · DRC ${st.drc_issues} 项` : ''}`, 'success', 4200);
       if (res.board.warning) toast(res.board.warning, 'warn', 5200);
@@ -4028,8 +4505,8 @@ function constraintState() {
     if (p && p.path) openLocalFromPath(p.path);
   }
 
-  /** 离线直接读取本地 .eprj3 / .eprj2 工程（不启动、不连接嘉立创 EDA），载入分析视图 */
-  async function openLocalFromPath(path, { from = 'picker', goBoard = true } = {}) {
+  /** 离线直接读取本地 .eprj3 / .eprj2 工程（不启动、不连接嘉立创 EDA），载入 PCB / 原理图工作区 */
+  async function openLocalFromPath(path, { from = 'picker', goBoard = true, pcbUuid = '' } = {}) {
     path = String(path || '').trim();
     if (!path) { toast('请选择 .eprj3 或 .eprj2 工程文件', 'warn'); return false; }
     if (S.ui.projectOpening || S.ui.syncing) return false;
@@ -4040,14 +4517,18 @@ function constraintState() {
     syncBoardLoadingUI();
     if (S.ui.modal && S.ui.modal.type === 'projects') renderProjectsModal();
     try {
-      const res = await apiPost('/api/local/open', { path });
+      const body = { path };
+      if (pcbUuid) body.pcb_uuid = pcbUuid;
+      const res = await apiPost('/api/local/open', body);
       if (!res || !res.ok) throw new Error(res?.error?.message || '离线读取工程失败');
       closeModal();
       S.board.snapshot = res.board.snapshot;
       S.board.state = { ...S.board.state, ...res.board.state };
       if (res.jlc) S.jlc = { ...S.jlc, ...res.jlc, connected: false, attached_session: null };
       S.ui.netQuery = '';
+      if (res.docs) { S.ui.docs = res.docs; S.ui.docsSig = ''; S.ui.schSheet = ''; S.ui.boardDocKey = ''; }
       afterSnapshotChange({ fit: true });
+      refreshProjectDocs({ forceSchematic: true }).catch(() => {});
       const snap = res.board.snapshot || {};
       const st = snap.stats || {};
       const fmt = String(snap.local_format || '').toUpperCase() || '本地工程';
@@ -4584,7 +5065,7 @@ function constraintState() {
     root.innerHTML = `<div class="modal-backdrop">
       <div class="modal sm" role="dialog" aria-modal="true" aria-label="打开工程">
         <div class="modal-head">
-          <div><h2 class="modal-title">${icon('folder')}打开工程</h2><div class="modal-sub">${localMode ? '离线直接读取本地 .eprj3 / .eprj2 工程，不启动、不连接嘉立创 EDA；载入板图后进入分析视图（只读）。' : '从电脑选择一个本地工程文件，或直接点下方已扫描的工程；工作台会启动或复用嘉立创 EDA 会话，并载入板图与 DRC。'}</div></div>
+          <div><h2 class="modal-title">${icon('folder')}打开工程</h2><div class="modal-sub">${localMode ? '离线直接读取本地 .eprj3 / .eprj2 工程，不启动、不连接嘉立创 EDA；载入后进入 PCB / 原理图工作区（只读）。' : '从电脑选择一个本地工程文件，或直接点下方已扫描的工程；工作台会启动或复用嘉立创 EDA 会话，并载入板图与 DRC。'}</div></div>
           <button type="button" class="icon-btn" data-close-modal title="关闭" ${busy ? 'disabled' : ''}>${icon('x')}</button>
         </div>
         <div class="modal-body">
@@ -5983,8 +6464,13 @@ function constraintState() {
       renderSettings();
       if (!constraintState().loaded) loadConstraint().catch(() => {});
     } else if (view === 'board') {
-      renderBoardSide(); renderAiChrome(); updateCanvasChrome();
-      requestAnimationFrame(() => { if (S.view === 'board' && S.viewer) S.viewer.onShow(); });
+      renderBoardSide(); renderAiChrome(); updateCanvasChrome(); applyBoardMode();
+      refreshProjectDocs().catch(() => {});
+      requestAnimationFrame(() => {
+        if (S.view !== 'board') return;
+        if (S.viewer) S.viewer.onShow();
+        if (S.schViewer) S.schViewer.onShow();
+      });
     }
   }
 
@@ -6014,6 +6500,32 @@ function constraintState() {
     $('#btnZoomIn')?.addEventListener('click', () => S.viewer?.zoomBy(1.25));
     $('#btnZoomOut')?.addEventListener('click', () => S.viewer?.zoomBy(0.8));
     $('#btnZoomFit')?.addEventListener('click', () => S.viewer?.fit(true));
+
+    // 原理图 / PCB 双文档工作区
+    $('#viewModeSeg')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-mode]');
+      if (!btn) return;
+      setBoardMode(btn.dataset.mode);
+    });
+    $('#btnToggleSchematic')?.addEventListener('click', () => {
+      S.ui.schCollapsed = !S.ui.schCollapsed;
+      applyBoardMode();
+    });
+    $('#schDocSelect')?.addEventListener('change', (e) => {
+      const id = String(e.target.value || '');
+      if (id) loadSchematic(id);
+    });
+    $('#btnRefreshSch')?.addEventListener('click', () => {
+      if (S.ui.schSheet) loadSchematic(S.ui.schSheet);
+      else refreshProjectDocs({ forceSchematic: true });
+    });
+    $('#btnSchZoomIn')?.addEventListener('click', () => S.schViewer?.zoomBy(1.25));
+    $('#btnSchZoomOut')?.addEventListener('click', () => S.schViewer?.zoomBy(0.8));
+    $('#btnSchZoomFit')?.addEventListener('click', () => S.schViewer?.fit());
+    $('#pcbDocSelect')?.addEventListener('change', (e) => {
+      const id = String(e.target.value || '');
+      if (id) selectPcbDoc(id);
+    });
 
     // 板图侧栏：图层开关 / 网络点击 / 网络搜索
     const side = $('#boardSide');
@@ -6337,6 +6849,8 @@ function constraintState() {
     S.viewer.onViolation = (v, idx) => handleCanvasViolation(v, idx);
     S.viewer.onHover = (hover, pt) => handleCanvasHover(hover, pt);
     S.viewer.onViewChange = () => updateHudText();
+    S.schViewer = new SchematicViewer($('#schCanvas'), $('#schWrap'));
+    applyBoardMode();
     try {
       const data = await apiGet('/api/bootstrap');
       if (!data || !data.ok) throw new Error((data && data.error && data.error.message) || '初始化失败');

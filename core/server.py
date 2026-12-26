@@ -39,6 +39,12 @@ from .board import (
     finalize_snapshot,
     is_power_net,
 )
+from .schematic import (
+    empty_schematic,
+    list_local_documents,
+    load_local_sheet,
+    normalize_live_schematic,
+)
 from .config import (
     AI_HISTORY_FILE,
     APP_FULL_NAME,
@@ -620,6 +626,182 @@ class AppContext:
         with self.lock:
             return {"snapshot": self.snapshot, "state": self.state_dict()}
 
+    # ---------- 多 PCB / 多原理图 / 多图页 ----------
+    @staticmethod
+    def _normalize_live_docs(raw: dict[str, Any], snap: dict[str, Any]) -> dict[str, Any]:
+        sch_map: dict[str, dict[str, Any]] = {}
+        for s in raw.get("schematics") or []:
+            if not isinstance(s, dict):
+                continue
+            su = str(s.get("uuid") or "")
+            if not su:
+                continue
+            sch_map[su] = {
+                "uuid": su,
+                "name": str(s.get("name") or "原理图"),
+                "board": str(s.get("board") or ""),
+                "sheets": [],
+            }
+        pages = [p for p in (raw.get("pages") or []) if isinstance(p, dict)]
+        for i, p in enumerate(pages):
+            su = str(p.get("schematic_uuid") or "")
+            if not su:
+                su = next(iter(sch_map.keys()), "schematic-default")
+                if su not in sch_map:
+                    sch_map[su] = {"uuid": su, "name": "原理图", "board": "", "sheets": []}
+            if su not in sch_map:
+                sch_map[su] = {
+                    "uuid": su,
+                    "name": str(p.get("schematic_name") or "原理图"),
+                    "board": "",
+                    "sheets": [],
+                }
+            if not sch_map[su].get("name") or sch_map[su]["name"] == "原理图":
+                if p.get("schematic_name"):
+                    sch_map[su]["name"] = str(p.get("schematic_name"))
+            sh = {
+                "uuid": str(p.get("uuid") or ""),
+                "id": str(p.get("uuid") or ""),
+                "title": str(p.get("title") or p.get("name") or f"图页 {i + 1}"),
+                "name": str(p.get("title") or p.get("name") or f"图页 {i + 1}"),
+                "schematic_uuid": su,
+                "schematic_name": sch_map[su]["name"],
+                "index": int(p.get("index") or i),
+                "file": "",
+            }
+            sh["label"] = f'{sch_map[su]["name"]} · {sh["title"]}'
+            sch_map[su]["sheets"].append(sh)
+        schematics = list(sch_map.values())
+        for s in schematics:
+            s["sheets"].sort(key=lambda x: int(x.get("index") or 0))
+            for idx, sh in enumerate(s["sheets"]):
+                sh["index"] = idx
+        all_sheets = [sh for s in schematics for sh in s["sheets"]]
+        active_pcb = str(snap.get("pcb_uuid") or "")
+        pcbs = []
+        for p in raw.get("pcbs") or []:
+            if not isinstance(p, dict) or not p.get("uuid"):
+                continue
+            pcbs.append({
+                "uuid": str(p.get("uuid")),
+                "name": str(p.get("name") or p.get("title") or "PCB"),
+                "title": str(p.get("title") or p.get("name") or "PCB"),
+                "board": str(p.get("board") or ""),
+                "zIndex": 0,
+                "file": "",
+            })
+        proj = raw.get("project") if isinstance(raw.get("project"), dict) else {}
+        return {
+            "ok": True,
+            "format": "jlc",
+            "source": "jlc",
+            "project_name": str(proj.get("name") or snap.get("title") or "未命名工程"),
+            "project_uuid": str(proj.get("uuid") or snap.get("project_uuid") or ""),
+            "file_path": str(snap.get("project_path") or ""),
+            "pcbs": pcbs,
+            "schematics": schematics,
+            "sheets": all_sheets,
+            "current_pcb_uuid": active_pcb,
+            "note": "" if all_sheets else "当前工程里没有找到原理图（可能只包含 PCB）。",
+        }
+
+    def project_docs(self) -> dict[str, Any]:
+        snap: dict[str, Any] = {}
+        attached: dict[str, Any] | None = None
+        with self.lock:
+            snap = dict(self.snapshot or {})
+            attached = dict(self.attached_session) if self.attached_session else None
+        if snap.get("source") == "local" and snap.get("project_path"):
+            try:
+                docs = list_local_documents(snap["project_path"])
+                docs["source"] = "local"
+                docs["active_pcb_uuid"] = str(snap.get("pcb_uuid") or "")
+                docs["current_pcb_uuid"] = docs["active_pcb_uuid"]
+                return docs
+            except LocalProjectError as ex:
+                return {
+                    "ok": True, "format": "local", "source": "local",
+                    "project_name": snap.get("title") or "", "project_uuid": snap.get("project_uuid") or "",
+                    "file_path": snap.get("project_path") or "", "pcbs": [], "schematics": [], "sheets": [],
+                    "current_pcb_uuid": str(snap.get("pcb_uuid") or ""),
+                    "note": f"读取工程文档清单失败：{ex.message}",
+                }
+        if attached and attached.get("session_id"):
+            try:
+                alive, _exe, _err = self._alive_sessions()
+                current = next((s for s in alive if s["session_id"] == attached["session_id"]), None)
+                if current:
+                    with self.lock:
+                        self.attached_session = current
+                    raw = self.bridge.list_docs(current["session_id"])
+                    return self._normalize_live_docs(raw, snap)
+            except Exception as ex:
+                return {
+                    "ok": True, "format": "jlc", "source": "jlc",
+                    "project_name": snap.get("title") or "", "project_uuid": snap.get("project_uuid") or "",
+                    "file_path": str(snap.get("project_path") or ""), "pcbs": [], "schematics": [], "sheets": [],
+                    "current_pcb_uuid": str(snap.get("pcb_uuid") or ""),
+                    "note": f"读取嘉立创工程文档清单失败：{ex}",
+                }
+        # 未连接实时会话：先按当前快照展示一块 PCB，不伪造不存在的原理图
+        pcbs = []
+        if snap.get("pcb_uuid") and snap.get("source") == "jlc":
+            pcbs.append({
+                "uuid": str(snap.get("pcb_uuid")), "name": str(snap.get("pcb_name") or "PCB1"),
+                "title": str(snap.get("pcb_name") or "PCB1"), "board": str(snap.get("board_name") or ""),
+                "zIndex": 0, "file": "",
+            })
+        return {
+            "ok": True, "format": "cached", "source": str(snap.get("source") or ""),
+            "project_name": snap.get("title") or "", "project_uuid": snap.get("project_uuid") or "",
+            "file_path": str(snap.get("project_path") or ""), "pcbs": pcbs, "schematics": [], "sheets": [],
+            "current_pcb_uuid": str(snap.get("pcb_uuid") or ""),
+            "note": "当前是缓存快照，未连接嘉立创实时会话；连接后可列出工程内全部 PCB 与原理图。" if snap.get("source") == "jlc" else "当前工程没有可列出的文档。",
+        }
+
+    def schematic_page(self, page_uuid: str = "") -> dict[str, Any]:
+        docs = self.project_docs()
+        sheets = docs.get("sheets") or []
+        target = str(page_uuid or "").strip()
+        sheet = next((s for s in sheets if str(s.get("uuid")) == target), None) if target else None
+        if sheet is None and sheets:
+            sheet = sheets[0]
+        if not sheet:
+            return empty_schematic({"id": target, "uuid": target}, docs.get("note") or "当前工程里没有可显示的原理图。", docs.get("source") or "")
+        if docs.get("source") == "local":
+            try:
+                return load_local_sheet(str(docs.get("file_path") or ""), str(sheet.get("uuid") or ""))
+            except LocalProjectError as ex:
+                return empty_schematic(sheet, ex.message, "local")
+            except Exception as ex:
+                return empty_schematic(sheet, f"解析原理图失败：{ex}", "local")
+        if docs.get("source") == "jlc":
+            with self.lock:
+                attached = dict(self.attached_session) if self.attached_session else None
+            if not attached:
+                return empty_schematic(sheet, "连接嘉立创 EDA 专业版后，才会实时读取这张原理图（只读）。", "jlc")
+            try:
+                raw = self.bridge.capture_schematic(attached["session_id"], str(sheet.get("uuid") or ""))
+                return normalize_live_schematic(raw, sheet)
+            except Exception as ex:
+                return empty_schematic(sheet, f"实时读取原理图失败：{ex}", "jlc")
+        return empty_schematic(sheet, docs.get("note") or "当前状态无法读取原理图。", str(docs.get("source") or ""))
+
+    def select_pcb(self, pcb_uuid: str) -> dict[str, Any]:
+        target = str(pcb_uuid or "").strip()
+        if not target:
+            raise JlcError("缺少 PCB UUID", "BAD_REQUEST")
+        with self.lock:
+            snap = dict(self.snapshot or {})
+            attached = dict(self.attached_session) if self.attached_session else None
+        if snap.get("source") == "local" and snap.get("project_path"):
+            payload = self.load_local(str(snap.get("project_path") or ""), pcb_uuid=target)
+            return {"ok": True, "board": payload, "docs": self.project_docs()}
+        if attached:
+            payload = self.sync_board(pcb_uuid=target)
+            return {"ok": True, "board": payload, "docs": self.project_docs()}
+        raise JlcError("当前是缓存快照，请先连接嘉立创 EDA 后再切换 PCB 文档。", "NO_SESSION")
+
     def _save_cache(self) -> None:
         try:
             snap = copy.deepcopy(self.snapshot)
@@ -645,13 +827,13 @@ class AppContext:
                 pass
             return self.board_payload()
 
-    def load_local(self, path: str, save_cache: bool = True) -> dict[str, Any]:
+    def load_local(self, path: str, save_cache: bool = True, pcb_uuid: str | None = None) -> dict[str, Any]:
         """离线只读打开本地 .eprj3 / .eprj2 工程：不依赖嘉立创 EDA，不修改工程文件。"""
         raw_path = str(path or "").strip()
         if not raw_path:
             raise JlcError("请选择 .eprj3 或 .eprj2 工程文件。", "BAD_REQUEST")
         try:
-            snap = load_local_project(raw_path)
+            snap = load_local_project(raw_path, pcb_uuid=pcb_uuid)
         except LocalProjectError as ex:
             raise JlcError(ex.message, ex.code or "LOCAL_PARSE_ERROR") from ex
         except Exception as ex:
@@ -748,7 +930,7 @@ class AppContext:
         sess = next((s for s in alive if s["session_id"] == res["session_id"]), None)
         return {"session": sess or {"session_id": res["session_id"], "status": "alive", "path": path or "", "title": "", "headless": headless, "origin": "cli"}, "path": path, "reused": False}
 
-    def sync_board(self) -> dict[str, Any]:
+    def sync_board(self, pcb_uuid: str | None = None) -> dict[str, Any]:
         with self.lock:
             attached = self.attached_session
             current_snap = self.snapshot or {}
@@ -757,7 +939,8 @@ class AppContext:
             lpath = str(current_snap.get("project_path") or "").strip()
             if not lpath or not Path(lpath).exists():
                 raise JlcError("本地工程文件已被移动或删除，请重新选择工程文件打开。", "LOCAL_FILE_MISSING")
-            return self.load_local(lpath)
+            keep_pcb = str(pcb_uuid or current_snap.get("pcb_uuid") or "").strip() or None
+            return self.load_local(lpath, pcb_uuid=keep_pcb)
         if not attached:
             raise JlcError("尚未连接嘉立创 EDA 会话，请先在连接中心连接一个会话，或离线打开本地 .eprj3 / .eprj2 工程。", "NO_SESSION")
         sid = attached["session_id"]
@@ -771,7 +954,7 @@ class AppContext:
                 self.attached_session = None
             raise JlcError("嘉立创 EDA 会话已关闭，请重新打开或重新连接。", "SESSION_CLOSED")
         # 只同步结构化板图快照（器件 / 焊盘 / 网络 / 走线 / 铺铜 / DRC）；不再截取嘉立创原图画面
-        snap = self.bridge.sync_board(sid, current)
+        snap = self.bridge.sync_board(sid, current, pcb_uuid=pcb_uuid)
         snap.pop("capture_url", None)
         with self.lock:
             self.attached_session = current
@@ -3002,6 +3185,14 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/board":
                 self._json({"ok": True, **self.ctx.board_payload()})
                 return
+            if path == "/api/project/docs":
+                self._json(self.ctx.project_docs())
+                return
+            if path == "/api/schematic":
+                qs = urllib.parse.parse_qs(parsed.query or "")
+                sheet_id = (qs.get("sheet") or [""])[0]
+                self._json(self.ctx.schematic_page(sheet_id))
+                return
             if path == "/api/jlc/status":
                 self._json({"ok": True, **self.ctx.jlc_status(include_projects=True)})
                 return
@@ -3170,8 +3361,16 @@ class Handler(BaseHTTPRequestHandler):
                     self._json({"ok": True, "path": res.get("path") or ""})
                 return
             if path == "/api/local/open":
-                payload = self.ctx.load_local(str(body.get("path") or ""))
-                self._json({"ok": True, "board": payload, "jlc": self.ctx.jlc_status(include_projects=False)})
+                payload = self.ctx.load_local(str(body.get("path") or ""), pcb_uuid=(str(body.get("pcb_uuid") or "") or None))
+                self._json({"ok": True, "board": payload, "docs": self.ctx.project_docs(), "jlc": self.ctx.jlc_status(include_projects=False)})
+                return
+            if path == "/api/board/select":
+                try:
+                    res = self.ctx.select_pcb(str(body.get("pcb_uuid") or ""))
+                    res["jlc"] = self.ctx.jlc_status(include_projects=False)
+                    self._json(res)
+                except JlcError as ex:
+                    self._json({"ok": False, "error": {"message": ex.message, "code": ex.code}}, 200)
                 return
             if path == "/api/jlc/open":
                 res = self.ctx.open_jlc(body.get("path"), bool(body.get("headless")))

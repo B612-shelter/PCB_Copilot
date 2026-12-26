@@ -26,6 +26,8 @@ IS_WIN = os.name == "nt"
 CREATE_NO_WINDOW = 0x08000000 if IS_WIN else 0
 
 SNAPSHOT_JS_PATH = Path(__file__).resolve().parent / "jlc_snapshot.js"
+DOCS_JS_PATH = Path(__file__).resolve().parent / "jlc_docs.js"
+SCHEMATIC_JS_PATH = Path(__file__).resolve().parent / "jlc_schematic.js"
 
 
 class JlcError(Exception):
@@ -341,8 +343,14 @@ class JlcBridge:
                 pass
 
     # ---------- 具体能力 ----------
-    def sync_board(self, session_id: str, session: dict[str, Any] | None = None) -> dict[str, Any]:
+    def sync_board(self, session_id: str, session: dict[str, Any] | None = None, pcb_uuid: str | None = None) -> dict[str, Any]:
         code = SNAPSHOT_JS_PATH.read_text(encoding="utf-8")
+        if pcb_uuid:
+            code = code.replace(
+                'const PREFERRED_PCB_UUID = "";',
+                "const PREFERRED_PCB_UUID = " + json.dumps(str(pcb_uuid)) + ";",
+                1,
+            )
         raw = self.invoke(session_id, code, timeout_ms=120000, timeout=150.0)
         if not isinstance(raw, dict):
             raise JlcError("板图快照数据格式异常", "BAD_SNAPSHOT")
@@ -356,6 +364,26 @@ class JlcBridge:
             project_path=(session or {}).get("path") or "",
         )
         return snap
+
+    def list_docs(self, session_id: str) -> dict[str, Any]:
+        """读取当前工程的全部 PCB 与原理图/图页清单（只读）。"""
+        code = DOCS_JS_PATH.read_text(encoding="utf-8")
+        raw = self.invoke(session_id, code, timeout_ms=30000, timeout=45.0)
+        if not isinstance(raw, dict):
+            raise JlcError("工程文档清单格式异常", "BAD_DOCS")
+        return raw
+
+    def capture_schematic(self, session_id: str, page_uuid: str) -> dict[str, Any]:
+        """打开指定原理图图页并读取图元（只读）；兼容 BETA 接口，失败时返回空数据。"""
+        if not page_uuid:
+            raise JlcError("缺少原理图图页 UUID", "BAD_REQUEST")
+        code = SCHEMATIC_JS_PATH.read_text(encoding="utf-8").replace(
+            "__PAGE_UUID__", json.dumps(str(page_uuid))
+        )
+        raw = self.invoke(session_id, code, timeout_ms=60000, timeout=90.0)
+        if not isinstance(raw, dict):
+            raise JlcError("原理图数据格式异常", "BAD_SCHEMATIC")
+        return raw
 
     def select_component(self, session_id: str, designator: str) -> dict[str, Any]:
         code = f"""
