@@ -11,7 +11,7 @@
 
 *总览界面：内置合成演示板 LumenDrive-M1，离线演示状态。*
 
-**版本**：v0.3.18（修复云端 / 团队工程修改卡片误报“未检测到工程文件落盘变化”：没有本地工程文件时不再把磁盘落盘校验记成失败，`disk_verified` 改为不适用 `null`，历史云端工程变更记录自动迁移，前端仅对确实有本地工程路径的变更显示落盘警告） · **平台**：Windows 10/11 · **依赖**：Python 3.10+（标准库即可运行；导入/导出 `.xlsx` 需要 `openpyxl`，可执行 `pip install -r requirements.txt`，CSV 与已有 JSON 数据不依赖它）
+**版本**：v0.3.19（AI 副驾按嘉立创工程独立保存对话上下文，刷新页面或切换工程不丢、不串；单次提问的工具调用轮次上限从 4 轮提升到 10 轮） · **平台**：Windows 10/11 · **依赖**：Python 3.10+（标准库即可运行；导入/导出 `.xlsx` 需要 `openpyxl`，可执行 `pip install -r requirements.txt`，CSV 与已有 JSON 数据不依赖它）
 
 ---
 
@@ -76,7 +76,8 @@ python app.py --port 8765
 ### AI 副驾
 
 - **流式回答**：逐字输出；推理模型（如 `deepseek-reasoner`）的思考过程会折叠显示在“思考”块里。
-- **工具调用**：AI 不只是聊天，它能调用工作台里的真实能力——选中器件、高亮网络、清除高亮、运行 DRC、查询器件详情、查询嘉立创 API 文档、通过 MCP 调用只读命令，并在回答里显示工具执行结果标签（例如“DRC 完成：发现 15 项违规”）。
+- **工具调用**：AI 不只是聊天，它能调用工作台里的真实能力——选中器件、高亮网络、清除高亮、运行 DRC、查询器件详情、查询嘉立创 API 文档、通过 MCP 调用只读命令，并在回答里显示工具执行结果标签（例如“DRC 完成：发现 15 项违规”）。**v0.3.19 起单次提问内最多可连续调用 10 轮工具**（旧版 4 轮就会提示“工具调用次数已达上限”），足够完成“查网络 → 读图元 → 提议走线/铺铜修改 → 复核”这类多步改板。
+- **工程级上下文记忆（v0.3.19）**：每个工程按板图 `pcb_uuid`（无 UUID 时退化为本地工程路径 / 工程标题）生成独立上下文键，对话记录、思考摘要、工具卡片与关联的变更卡片保存在 `data/ai_history.json`；刷新页面、重开工作台或切换工程后自动恢复各自工程的对话，不同工程之间互不串上下文；每次发送最近 30 条消息（后端保留最近 32 条 / 约 16 轮）给 AI，刷新后不用重新查板、重新解释。
 - **待确认变更卡片**：当你让 AI 改板（如“把 R2 往上挪 5mm”“C2 换成 1uF”“R1 改名为 R11”）时，AI 会调用 `propose_component_change` 生成一张变更卡片，列出修改理由、修改前后对比（如 `(7.34, 19.22) mm → (25.00, 15.00) mm`）和目标工程；同时板图上会显示原位置高亮、虚线箭头与目标 ghost 框。**在你点击「确认执行」前，板图与工程文件不会有任何改动。**
 - **快捷指令**：全面审查这块板、检查电源与地网络、找出未连接与单点网络、生成 BOM 摘要、解释当前选中器件等。
 - **Markdown 渲染**：标题、列表、粗体、引用、代码、表格都能正常显示。
@@ -305,6 +306,7 @@ PCB_Copilot/
    ├─ settings.json          AI / 嘉立创 / 界面设置（含 API Key，注意隐私）
    ├─ board_cache.json       上一次同步的真实板图缓存
    ├─ changes.json           受控写入的变更记录（状态、前后对比、备份、执行结果）
+   ├─ ai_history.json        v0.3.19 按工程保存的 AI 副驾对话上下文（刷新 / 切换工程自动恢复）
    ├─ backups/               每次执行/撤销前的工程备份（<变更号>_<时间戳>/）
    ├─ runtime.json           当前服务端口与 PID
    ├─ captures/              v0.3.13 及以前生成的嘉立创原图截图（v0.3.14 起不再自动截图，可删除）
@@ -409,7 +411,9 @@ v0.2 为全量快照，常规双面板通常在数秒内完成。超大板（上
 | GET | `/api/skills/easyeda/constraint` | 读取画板约束：生效全文、内置只读全文、用户补充内容、`sections[]` 三块只读内置内容与 `is_custom` |
 | POST | `/api/skills/easyeda/constraint` | 保存用户「我的补充约束」（`{"text": "..."}`，允许为空表示只使用内置内容，上限 60000 字符） |
 | POST | `/api/skills/easyeda/constraint/revise` | AI 辅助修改「我的补充约束」（`{"text": "当前补充", "instruction": "..."}`），只返回补充约束修改稿，不改内置内容、不保存 |
-| POST | `/api/ai/chat` | AI 对话（SSE 流式：思考、文本、工具调用、完成事件） |
+| POST | `/api/ai/chat` | AI 对话（SSE 流式：思考、文本、工具调用、完成事件；单次提问最多 10 轮工具调用） |
+| GET | `/api/ai/history?project_key=...` | 读取指定工程（缺省为当前板图工程）的 AI 对话上下文 |
+| POST | `/api/ai/history` | 保存某个工程的 AI 对话上下文（`{"project_key": "...", "messages": [...]}`，传空数组可清空） |
 | POST | `/api/ai/test` | 测试 AI 连接 |
 | POST | `/api/ai/models` | 拉取模型列表 |
 | GET | `/api/export/bom.csv` | 下载 BOM CSV |
@@ -486,13 +490,15 @@ v0.2 为全量快照，常规双面板通常在数秒内完成。超大板（上
 
 **v0.3.18 修复云端 / 团队工程修改卡片误报“未检测到工程文件落盘变化”**：① 根因：云端 / 团队工程（如「考核2」）没有本地 `project_path`，执行修改时 `fp_before` 为空、`_wait_disk_change()` 返回 `False`，确认 / 撤销结果里仍写入 `disk_verified: false`；服务端 `out["warning"]` 虽然只在 `fp_before` 非空时才追加落盘警告，但前端 `changeCardHtml()` 只看 `disk_verified === false` 就显示“修改已写入编辑器并调用保存，但未检测到工程文件落盘变化，请确认工程已真正保存？”，导致所有云端工程已成功保存的修改卡片都误报。② `core/server.py` 在 `confirm_change()` / `undo_change()` 中仅当存在本地工程文件与落盘指纹时才做磁盘校验，其他情况把 `disk_verified` 记为 `null`（不适用）；`_load_changes()` 启动时自动把无本地工程路径的历史记录中 `disk_verified: false` 迁移为 `null` 并保存。③ `static/app.js` 的修改卡片 / 撤销卡片仅在 `c.board.project_path` 非空时显示落盘警告，历史云端工程卡片不再误报。④ 实测重启 v0.3.18 后 2 秒健康检查通过，`chg0003`–`chg0010` 的 `disk_verified` 全部迁移为 `None`；板图快照已包含刚确认的 VIN 补线（`a040be05030ef712`、`a1e538f14ff9ce21`、`c6b83b8c581f9915`、`ba0fccbe940662b6` 均在 455 条走线中，`snapshot.synced_at=14:16:42`），服务保持 `connected=true`、`stale=false`。`APP_VERSION` 升至 `0.3.18`，`README.md`、`CHANGELOG.md` 同步更新并推送 GitHub。
 
+**v0.3.19 AI 副驾按工程记忆上下文，单次提问工具调用上限提升到 10 轮**：① 工程级上下文（`core/server.py` / `core/config.py` / `static/app.js`）：新增 `data/ai_history.json`；`AppContext.project_key()` 按板图 `pcb_uuid` 生成上下文键（云端 / 团队工程同样有效；无 UUID 时退化为本地工程路径哈希或工程标题 + 板名哈希；演示板单独为 `demo`），`state_dict()` 返回 `project_key` / `project_title`，`/api/bootstrap` 附带当前工程的 `ai_history`；新增 `GET /api/ai/history?project_key=...` 与 `POST /api/ai/history`（按工程保存 / 读取，单工程保留最近 80 条、总大小约 700 KB 以内、最多保留 40 个活跃工程，写入前清理流式占位与超大字段）。前端 `S.ui.chatProjectKey` 绑定当前工程，`sendChat()` 发送后立即落盘用户消息、`finishAssistant()` 防抖落盘完整回答（含思考摘要、工具卡片与关联变更卡片）；刷新页面从 bootstrap 恢复当前工程对话；`applyBoardState()` / `afterSnapshotChange()` / `applyBoardPayload()` 检测到 `project_key` 变化时先保存旧工程、再加载新工程自己的对话，实现工程切换隔离；`refreshMessage()` 增加工程键守卫避免旧工程流式回答串入新工程。请求 AI 时历史窗口由 12 条扩到 30 条，后端 `_clean_messages_for_api()` 由 16 条 / 12000 字符扩到 32 条 / 16000 字符。② 放宽工具轮次（`core/ai.py`）：将 `max_rounds = 5` / `tool_rounds >= 4` 改为 `max_tool_rounds = 10`、`max_rounds = 12`，达到上限时提示改为「本次工具调用已达上限（10 轮）」。③ 实测：无头浏览器注入当前工程测试对话后刷新，用户消息、助手正文、思考块、工具标签与 `chg0003` 变更卡片全部恢复；切到演示板后只显示演示板对话，刷新仍为演示板对话；再同步「考核2」后自动恢复考核2对话且演示板内容未串入；真实发送一条 AI 消息后服务端 `ai_history` 落盘 2 条，刷新页面恢复用户与助手消息；切换全程无控制台报错；单测模拟连续工具调用确认执行 10 轮后在第 11 次请求输出 10 轮上限提示（不再 4 轮截断）；测试对话已清理，服务恢复 `connected=true`、`stale=false`（41 器件 / 458 走线 / 11 铺铜区）。`APP_VERSION` 升至 `0.3.19`，`README.md`、`CHANGELOG.md` 同步更新并推送 GitHub。
+
 **后续可以接着做**：
 
 1. 更多受控写入动作（如批量改位号、替换封装/器件、增删器件 / 焊盘、层叠设置）与更细的权限白名单；
 2. 更丰富的规则预检（线宽/间距/丝印/孔径/拼板）与自定义规则；
 3. 库存工作区与板图 BOM 直接联动（例如把当前板图的 BOM 一键导入核对清单、按位号查看库存状态）；
 4. 在线嘉立创云端工程支持；
-5. 多轮会话历史、变更审批历史与工程记忆；
+5. 跨工程的变更审批历史与更细的工程记忆摘要（当前已完成按工程保存对话上下文，v0.3.19）；
 6. 报告导出 PDF、批量审查、命令行模式。
 
 ---

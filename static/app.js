@@ -136,6 +136,9 @@
       syncing: false,
       sendingSettings: false,
       chat: [],
+      chatProjectKey: null,
+      chatPersistTimer: null,
+      chatLoadSeq: 0,
       streaming: false,
       abort: null,
       balance: { state: 'idle', loading: false, data: null, error: null, ts: 0 },
@@ -1511,6 +1514,7 @@
       updateCanvasChrome();
     }
     if (S.viewer) S.viewer._scheduleDraw && S.viewer._scheduleDraw();
+    onProjectMaybeChanged();
   }
 
   /** 快照整体替换（同步 / DRC 更新 / 切换演示板）后的统一收尾 */
@@ -1530,6 +1534,7 @@
     renderWelcome();
     updateCanvasChrome();
     updateTopbar();
+    onProjectMaybeChanged();
   }
 
   function applyBoardPayload(payload, { fit = false } = {}) {
@@ -1548,6 +1553,8 @@
     renderAiChrome();
     updateCanvasChrome();
     updateTopbar();
+    renderWelcome();
+    onProjectMaybeChanged();
   }
 
   async function refreshBoardFromServer({ fit = false } = {}) {
@@ -2880,6 +2887,144 @@ function constraintState() {
   }
 
   // ========================================================================
+  // AI 工程级对话记忆（每个嘉立创工程独立持久化，刷新/切换工程不丢）
+  // ========================================================================
+  function chatProjectKeyNow() {
+    return getState().project_key || 'default';
+  }
+
+  function chatMessagesForStorage(sourceMessages = S.ui.chat) {
+    const out = [];
+    (sourceMessages || []).forEach((m) => {
+      if (!m || (m.role !== 'user' && m.role !== 'assistant')) return;
+      if (m.role === 'user') {
+        if (!String(m.content || '').trim()) return;
+        out.push({ id: m.id, role: 'user', content: String(m.content || ''), ts: m.ts });
+        return;
+      }
+      const hasTools = Array.isArray(m.tools) && m.tools.length > 0;
+      const hasError = !!(m.error && (m.error.message || m.error.hint));
+      const hasThink = !!String(m.thinking || '').trim();
+      if (m.streaming) return;
+      if (!String(m.content || '').trim() && !hasTools && !hasError && !hasThink) return;
+      out.push({
+        id: m.id,
+        role: 'assistant',
+        content: String(m.content || ''),
+        thinking: String(m.thinking || ''),
+        tools: (m.tools || []).map((t) => ({
+          id: t.id || '', name: t.name || '', label: t.label || '',
+          status: t.status || 'done', summary: t.summary || '',
+          changeId: t.changeId || '',
+        })),
+        changeIds: Array.isArray(m.changeIds) ? m.changeIds : [],
+        error: m.error && typeof m.error === 'object' ? m.error : null,
+        stopped: !!m.stopped,
+        offline: !!m.offline,
+        ts: m.ts,
+      });
+    });
+    return out;
+  }
+
+  function saveChatNow(projectKey) {
+    const key = projectKey || S.ui.chatProjectKey || chatProjectKeyNow();
+    const messages = chatMessagesForStorage();
+    if (!messages.length) return;
+    apiPost('/api/ai/history', { project_key: key, messages }).catch(() => { /* 上下文持久化失败不打断对话 */ });
+  }
+
+  function scheduleChatPersist() {
+    if (S.ui.chatPersistTimer) clearTimeout(S.ui.chatPersistTimer);
+    S.ui.chatPersistTimer = setTimeout(() => {
+      S.ui.chatPersistTimer = null;
+      saveChatNow();
+    }, 450);
+  }
+
+  function normalizeRestoredMessage(raw, projectKey) {
+    if (!raw || (raw.role !== 'user' && raw.role !== 'assistant')) return null;
+    const m = { ...raw };
+    if (!m.id) m.id = `m${++S.ui.msgSeq}`;
+    m.content = String(m.content || '');
+    m.ts = Number(m.ts) || (Date.now() / 1000);
+    m.streaming = false;
+    m.stopped = !!m.stopped;
+    m.offline = !!m.offline;
+    m._done = true;
+    m._projectKey = projectKey;
+    m.error = m.error && typeof m.error === 'object' ? m.error : null;
+    if (m.role === 'assistant') {
+      m.thinking = String(m.thinking || '');
+      m.notes = Array.isArray(m.notes) ? m.notes : [];
+      m.tools = (Array.isArray(m.tools) ? m.tools : []).map((t) => ({
+        ...(t && typeof t === 'object' ? t : {}),
+        status: (t && t.status === 'running') ? 'cancelled' : ((t && t.status) || 'done'),
+        summary: (t && t.summary) || '',
+        label: (t && t.label) || (t && t.name) || '工具',
+      }));
+      m.changeIds = Array.isArray(m.changeIds) ? m.changeIds : [];
+    }
+    const seqHit = /^m(\d+)$/.exec(m.id || '');
+    if (seqHit) S.ui.msgSeq = Math.max(S.ui.msgSeq, Number(seqHit[1]));
+    return m;
+  }
+
+  function renderChatHistory(messages, projectKey) {
+    S.ui.chat = [];
+    const list = $('#chatList');
+    if (list) list.innerHTML = '';
+    (messages || []).forEach((raw) => {
+      const msg = normalizeRestoredMessage(raw, projectKey);
+      if (!msg) return;
+      S.ui.chat.push(msg);
+      refreshMessage(msg);
+    });
+    if (S.ui.chat.length) scrollChatBottom(true);
+  }
+
+  async function loadChatProject(projectKey) {
+    const key = projectKey || chatProjectKeyNow();
+    const seq = ++S.ui.chatLoadSeq;
+    try {
+      const data = await apiGet(`/api/ai/history?project_key=${encodeURIComponent(key)}`);
+      if (seq !== S.ui.chatLoadSeq || S.ui.chatProjectKey !== key) return;
+      renderChatHistory((data.history && data.history.messages) || [], key);
+      renderAiChrome();
+    } catch (e) {
+      if (seq !== S.ui.chatLoadSeq) return;
+      S.ui.chat = [];
+      const list = $('#chatList');
+      if (list) list.innerHTML = '';
+    }
+  }
+
+  function onProjectMaybeChanged() {
+    const key = chatProjectKeyNow();
+    if (!S.ui.chatProjectKey) {
+      S.ui.chatProjectKey = key;
+      return;
+    }
+    if (key === S.ui.chatProjectKey) return;
+    // 切换工程前先把旧工程的对话落盘，再加载新工程自己的上下文
+    if (S.ui.streaming) stopChat();
+    const oldKey = S.ui.chatProjectKey;
+    if (S.ui.chatPersistTimer) {
+      clearTimeout(S.ui.chatPersistTimer);
+      S.ui.chatPersistTimer = null;
+    }
+    if ((S.ui.chat || []).length) saveChatNow(oldKey);
+    S.ui.chatProjectKey = key;
+    S.ui.chatLoadSeq += 1;
+    S.ui.chat = [];
+    const list = $('#chatList');
+    if (list) list.innerHTML = '';
+    loadChatProject(key);
+    renderWelcome();
+    renderAiChrome();
+  }
+
+  // ========================================================================
   // AI 欢迎卡片
   // ========================================================================
   function renderWelcome() {
@@ -3255,6 +3400,7 @@ function constraintState() {
   }
 
   function refreshMessage(msg) {
+    if (msg && msg._projectKey && S.ui.chatProjectKey && msg._projectKey !== S.ui.chatProjectKey) return;
     const list = $('#chatList');
     if (!list) return;
     let el = list.querySelector(`.msg[data-mid="${msg.id}"]`);
@@ -3294,6 +3440,7 @@ function constraintState() {
     if (!msg.error && !msg.content && !msg.stopped) msg.content = '（模型没有返回文本内容，可以重新发送，或换一个模型试试。）';
     refreshMessage(msg);
     if (isChatNearBottom()) scrollChatBottom(true);
+    scheduleChatPersist();
   }
 
   function handleChatEvent(msg, ev) {
@@ -3366,12 +3513,15 @@ function constraintState() {
     if (!text) return;
     if (S.ui.streaming) { toast('上一条回答还在生成中，请稍候或先点击停止按钮。', 'info'); return; }
     const input = $('#chatInput');
-    const userMsg = { id: `m${++S.ui.msgSeq}`, role: 'user', content: text, ts: Date.now() / 1000 };
+    if (!S.ui.chatProjectKey) S.ui.chatProjectKey = chatProjectKeyNow();
+    const chatKey = S.ui.chatProjectKey;
+    const userMsg = { id: `m${++S.ui.msgSeq}`, role: 'user', content: text, ts: Date.now() / 1000, _projectKey: chatKey };
     S.ui.chat.push(userMsg);
     refreshMessage(userMsg);
-    const asst = { id: `m${++S.ui.msgSeq}`, role: 'assistant', content: '', thinking: '', tools: [], notes: [], error: null, offline: false, streaming: true, stopped: false, ts: Date.now() / 1000, _pin: true };
+    const asst = { id: `m${++S.ui.msgSeq}`, role: 'assistant', content: '', thinking: '', tools: [], notes: [], error: null, offline: false, streaming: true, stopped: false, ts: Date.now() / 1000, _pin: true, _projectKey: chatKey };
     S.ui.chat.push(asst);
     refreshMessage(asst);
+    saveChatNow(chatKey);
     if (input) { input.value = ''; autoGrowInput(input); }
     S.ui.streaming = true;
     const ctrl = new AbortController();
@@ -3381,7 +3531,7 @@ function constraintState() {
     const history = S.ui.chat
       .filter((m) => m.role === 'user' || (m.role === 'assistant' && m.content && m.id !== asst.id))
       .map((m) => ({ role: m.role, content: m.content }))
-      .slice(-12);
+      .slice(-30);
     try {
       const resp = await fetch('/api/ai/chat', {
         method: 'POST',
@@ -6127,6 +6277,11 @@ function constraintState() {
       S.viewer.state = S.board.state;
       S.viewer.setSnapshot(S.board.snapshot, { fit: false });
       renderWelcome();
+      const initHistory = data.ai_history && typeof data.ai_history === 'object' ? data.ai_history : null;
+      const initChatKey = (initHistory && initHistory.project_key) || chatProjectKeyNow();
+      S.ui.chatProjectKey = initChatKey;
+      S.ui.chatLoadSeq += 1;
+      if (initHistory && Array.isArray(initHistory.messages)) renderChatHistory(initHistory.messages, initChatKey);
       renderAllViews();
       updateTopbar();
       renderAiChrome();

@@ -31,11 +31,12 @@ INVENTORY_SAMPLE_BOM = SAMPLES_DIR / "inventory" / "示例BOM.xlsx"
 SETTINGS_FILE = DATA_DIR / "settings.json"
 BOARD_CACHE_FILE = DATA_DIR / "board_cache.json"
 CHANGES_FILE = DATA_DIR / "changes.json"
+AI_HISTORY_FILE = DATA_DIR / "ai_history.json"
 RUNTIME_FILE = DATA_DIR / "runtime.json"
 
 APP_NAME = "PCB Copilot"
 APP_FULL_NAME = "PCB Copilot · AI PCB 本地工作台"
-APP_VERSION = "0.3.18"
+APP_VERSION = "0.3.19"
 
 for _d in (DATA_DIR, CAPTURE_DIR, EXPORT_DIR, BACKUP_DIR, TMP_DIR,
            INVENTORY_DIR, INVENTORY_STATE_DIR, INVENTORY_BOMS_DIR,

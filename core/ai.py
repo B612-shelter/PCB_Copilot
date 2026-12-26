@@ -504,10 +504,11 @@ def _clean_messages_for_api(messages: list[dict[str, Any]]) -> list[dict[str, An
         content = content.strip()
         if not content:
             continue
-        out.append({"role": role, "content": content[:12000]})
-    # 控制上下文长度：保留最近 16 条，且尽量以 user 开头
-    if len(out) > 16:
-        out = out[-16:]
+        content = content[:16000]
+        out.append({"role": role, "content": content})
+    # 控制上下文长度：保留最近 32 条（约 16 轮对话），且尽量以 user 开头
+    if len(out) > 32:
+        out = out[-32:]
     while out and out[0]["role"] != "user":
         out = out[1:]
     return out
@@ -1122,7 +1123,9 @@ def run_agent_chat(
     use_tools = True
     full_text_parts: list[str] = []
     tool_rounds = 0
-    max_rounds = 5
+    # 一次提问内允许连续多轮工具调用（查网络 → 读图元 → 改走线/铺铜 → 复核），避免复杂改板中途被截断
+    max_tool_rounds = 10
+    max_rounds = max_tool_rounds + 2
 
     for iteration in range(max_rounds):
         payload: dict[str, Any] = {
@@ -1181,8 +1184,8 @@ def run_agent_chat(
                 emit({"type": "delta", "text": msg})
                 full_text_parts.append(msg)
             break
-        if tool_rounds >= 4:
-            note = "\n\n（工具调用次数已达上限，先给出以上分析。）"
+        if tool_rounds >= max_tool_rounds:
+            note = f"\n\n（本次工具调用已达上限（{max_tool_rounds} 轮），先给出以上分析。）"
             emit({"type": "delta", "text": note})
             full_text_parts.append(note)
             break

@@ -40,6 +40,7 @@ from .board import (
     is_power_net,
 )
 from .config import (
+    AI_HISTORY_FILE,
     APP_FULL_NAME,
     APP_NAME,
     APP_VERSION,
@@ -188,6 +189,8 @@ class AppContext:
         self.changes: dict[str, dict[str, Any]] = {}
         self.change_seq = 0
         self._load_changes()
+        self.ai_history: dict[str, dict[str, Any]] = {}
+        self._load_ai_history()
         self.inventory = InventoryService()
         self._load_initial_board()
         self._auto_attach()
@@ -412,6 +415,153 @@ class AppContext:
             ai["api_key"] = ai_in["api_key"].strip()
         return temp
 
+    # ---------- 工程级 AI 对话上下文 ----------
+    @staticmethod
+    def _normalize_project_key(key: Any) -> str:
+        raw = str(key or "").strip()
+        if not raw:
+            return ""
+        return re.sub(r"[^A-Za-z0-9_.:-]", "_", raw)[:160]
+
+    def project_key(self, snapshot: dict[str, Any] | None = None) -> str:
+        """为当前板图/工程生成稳定的上下文键，不同嘉立创工程互不串上下文。"""
+        snap = snapshot if snapshot is not None else self.snapshot
+        snap = snap or {}
+        if snap.get("source") == "demo" or snap.get("is_demo"):
+            return "demo"
+        uuid = str(snap.get("pcb_uuid") or "").strip()
+        if uuid:
+            return ("pcb:" + uuid)[:160]
+        path = str(snap.get("project_path") or "").strip()
+        if path:
+            digest = hashlib.sha1(os.path.normcase(os.path.abspath(path)).encode("utf-8")).hexdigest()[:20]
+            return f"path:{digest}"
+        title = str(snap.get("title") or "").strip().casefold()
+        board = str(snap.get("board") or "").strip().casefold()
+        if title or board:
+            digest = hashlib.sha1(f"{title}::{board}".encode("utf-8")).hexdigest()[:20]
+            return f"name:{digest}"
+        return "default"
+
+    def _load_ai_history(self) -> None:
+        self.ai_history = {}
+        if not AI_HISTORY_FILE.exists():
+            return
+        try:
+            raw = json.loads(AI_HISTORY_FILE.read_text(encoding="utf-8"))
+            projects = raw.get("projects") if isinstance(raw, dict) else None
+            if not isinstance(projects, dict):
+                return
+            for key, rec in projects.items():
+                k = self._normalize_project_key(key)
+                if not k or not isinstance(rec, dict):
+                    continue
+                msgs = rec.get("messages") if isinstance(rec.get("messages"), list) else []
+                self.ai_history[k] = {
+                    "updated_at": str(rec.get("updated_at") or ""),
+                    "messages": [m for m in msgs if isinstance(m, dict)],
+                }
+        except Exception:
+            self.ai_history = {}
+
+    def _save_ai_history(self) -> None:
+        try:
+            # 只保留最近活跃的 40 个工程，避免文件无限增长
+            items = sorted(
+                self.ai_history.items(),
+                key=lambda kv: str((kv[1] or {}).get("updated_at") or ""),
+                reverse=True,
+            )[:40]
+            self.ai_history = dict(items)
+            payload = {"version": 1, "projects": self.ai_history}
+            tmp = AI_HISTORY_FILE.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(AI_HISTORY_FILE)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _clean_ai_history_messages(raw: Any) -> list[dict[str, Any]]:
+        if not isinstance(raw, list):
+            return []
+        out: list[dict[str, Any]] = []
+        for m in raw:
+            if not isinstance(m, dict):
+                continue
+            role = m.get("role")
+            if role not in ("user", "assistant"):
+                continue
+            ts = m.get("ts")
+            try:
+                ts = float(ts) if ts is not None else time.time()
+            except Exception:
+                ts = time.time()
+            mid = str(m.get("id") or "")[:64]
+            content = str(m.get("content") or "")[:24000]
+            if role == "user":
+                if not content.strip():
+                    continue
+                out.append({"id": mid, "role": "user", "content": content, "ts": ts})
+                continue
+            tools = []
+            for t in (m.get("tools") if isinstance(m.get("tools"), list) else [])[-60:]:
+                if not isinstance(t, dict):
+                    continue
+                tools.append({
+                    "id": str(t.get("id") or "")[:64],
+                    "name": str(t.get("name") or "")[:80],
+                    "label": str(t.get("label") or "")[:120],
+                    "status": str(t.get("status") or "done")[:24],
+                    "summary": str(t.get("summary") or "")[:600],
+                    "changeId": str(t.get("changeId") or "")[:64],
+                })
+            err = m.get("error") if isinstance(m.get("error"), dict) else None
+            if err:
+                err = {
+                    "message": str(err.get("message") or "")[:800],
+                    "code": str(err.get("code") or "")[:60],
+                    "detail": str(err.get("detail") or "")[:1200],
+                    "hint": str(err.get("hint") or "")[:800],
+                }
+            change_ids = [str(x)[:64] for x in (m.get("changeIds") if isinstance(m.get("changeIds"), list) else [])[-30:]]
+            out.append({
+                "id": mid,
+                "role": "assistant",
+                "content": content,
+                "thinking": str(m.get("thinking") or "")[:4000],
+                "tools": tools,
+                "changeIds": change_ids,
+                "error": err,
+                "stopped": bool(m.get("stopped")),
+                "offline": bool(m.get("offline")),
+                "ts": ts,
+            })
+        # 保留最近 80 条；若体积过大再从头裁剪，始终尽量保留最新上下文
+        if len(out) > 80:
+            out = out[-80:]
+        while len(out) > 2 and len(json.dumps(out, ensure_ascii=False)) > 700_000:
+            out = out[2:] if len(out) > 2 else out[1:]
+        return out
+
+    def get_ai_history(self, project_key: Any = None) -> dict[str, Any]:
+        key = self._normalize_project_key(project_key) or self.project_key()
+        with self.lock:
+            rec = copy.deepcopy(self.ai_history.get(key) or {})
+        return {
+            "project_key": key,
+            "messages": rec.get("messages") if isinstance(rec.get("messages"), list) else [],
+            "updated_at": rec.get("updated_at") or "",
+        }
+
+    def save_ai_history(self, project_key: Any, messages: Any) -> dict[str, Any]:
+        key = self._normalize_project_key(project_key) or self.project_key()
+        cleaned = self._clean_ai_history_messages(messages)
+        now = datetime.now().astimezone().isoformat(timespec="seconds")
+        with self.lock:
+            self.ai_history[key] = {"updated_at": now, "messages": cleaned}
+            self._save_ai_history()
+        return {"project_key": key, "count": len(cleaned), "updated_at": now}
+
     # ---------- 状态 ----------
     def state_dict(self) -> dict[str, Any]:
         with self.lock:
@@ -430,6 +580,8 @@ class AppContext:
                 "ai_configured": ai_is_configured(self.settings),
                 "allow_view_actions": bool((self.settings.get("ui") or {}).get("allow_view_actions", True)),
                 "synced_at": self.snapshot.get("synced_at"),
+                "project_key": self.project_key(),
+                "project_title": self.snapshot.get("title") or "",
             }
 
     def board_payload(self) -> dict[str, Any]:
@@ -2528,6 +2680,7 @@ class Handler(BaseHTTPRequestHandler):
                     "changes": self.ctx.list_changes(),
                     "inventory": self.ctx.inventory.snapshot(),
                     "easyeda_skill": self.ctx.easyeda_skill.status(),
+                    "ai_history": self.ctx.get_ai_history(),
                 })
                 return
             if path == "/api/changes":
@@ -2541,6 +2694,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/settings":
                 self._json({"ok": True, "settings": self.ctx.public_settings()})
+                return
+            if path == "/api/ai/history":
+                qs = urllib.parse.parse_qs(parsed.query or "")
+                key = (qs.get("project_key") or [""])[0]
+                self._json({"ok": True, "history": self.ctx.get_ai_history(key)})
                 return
             if path == "/api/ai/balance":
                 try:
@@ -2606,6 +2764,11 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = urllib.parse.unquote(parsed.path)
         try:
+            if path == "/api/ai/history":
+                body = self._read_json(max_bytes=4 * 1024 * 1024)
+                res = self.ctx.save_ai_history(body.get("project_key"), body.get("messages"))
+                self._json({"ok": True, **res})
+                return
             if path == "/api/ai/chat":
                 self._handle_chat()
                 return

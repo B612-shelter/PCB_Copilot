@@ -4,6 +4,13 @@
 > 仓库：https://github.com/B612-shelter/PCB_Copilot
 > 本文件按版本持续记录迭代内容，配合 GitHub 提交历史作为连续开发记录。
 
+## 2026-12-26 · v0.3.19 — AI 副驾按工程记忆上下文，单次提问工具调用上限提升到 10 轮
+
+- **工程级上下文持久化（`core/server.py` / `core/config.py` / `static/app.js`）**：新增数据文件 `data/ai_history.json`；`AppContext.project_key()` 按当前板图 `pcb_uuid` 生成独立上下文键（无 UUID 时退化为本地 `project_path` 哈希或工程标题 + 板名哈希，演示板固定为 `demo`），`state_dict()` 返回 `project_key` / `project_title`，`/api/bootstrap` 附带当前工程的 `ai_history`。新增 `GET /api/ai/history?project_key=...` 与 `POST /api/ai/history`（保存 / 读取指定工程对话；单工程最多保留最近 80 条、总大小约 700 KB 内、最多 40 个活跃工程；写入前清理流式占位与超大字段，传空数组可清空）。
+- **前端按工程恢复与隔离（`static/app.js`）**：`S.ui.chatProjectKey` 绑定当前工程；`sendChat()` 发起请求时立即落盘用户消息（含思考中刷新也不丢），`finishAssistant()` 防抖保存完整回答（正文、思考摘要、工具卡片、关联变更卡片）；首次加载从 `/api/bootstrap` 的 `ai_history` 恢复当前工程对话；`applyBoardState()` / `afterSnapshotChange()` / `applyBoardPayload()` 检测 `project_key` 变化时先保存旧工程、再调 `/api/ai/history` 加载新工程自己的上下文；`refreshMessage()` 增加工程键守卫，避免切换工程时旧工程流式响应串入新工程。每次请求 AI 发送最近 30 条消息（旧 12 条），后端 `_clean_messages_for_api()` 保留最近 32 条、每条 16000 字符（旧 16 条 / 12000 字符）。
+- **放宽工具调用轮次（`core/ai.py`）**：`run_agent_chat()` 将 `max_rounds = 5` / `tool_rounds >= 4` 调整为 `max_tool_rounds = 10` / `max_rounds = 12`；达到上限时提示改为「本次工具调用已达上限（10 轮），先给出以上分析。」，复杂改板流程不再在第 4 轮被截断。
+- **实测**：① 无头浏览器注入当前工程测试对话后刷新：恢复用户消息、助手正文、思考折叠块、工具标签「运行 DRC」和关联的 `chg0003` 变更卡片；② 切到演示板后只显示演示板对话，刷新仍恢复演示板对话；再点「同步嘉立创板图」回到「考核2」后自动恢复考核2 的对话，演示板内容未串入；③ 真实发送「只回复这六个字：上下文测试OK」后 `ai_history.json` 落盘 2 条（user / assistant），刷新页面完整恢复两条消息；④ 单测让模型连续返回工具调用，确认执行 10 轮工具、第 11 次请求输出 10 轮上限提示；⑤ 全部测试对话已清理，页面无控制台报错，服务恢复 `version=0.3.19`、`connected=true`、`stale=false`（41 器件 / 458 走线 / 11 铺铜区）。`APP_VERSION` 升至 `0.3.19`，`README.md`、`CHANGELOG.md` 同步更新并推送 GitHub。
+
 ## 2026-12-26 · v0.3.18 — 修复云端 / 团队工程修改卡片误报“未检测到工程文件落盘变化”
 
 - **根因（`core/server.py` / `static/app.js`）**：云端 / 团队工程没有本地 `project_path`，`confirm_change()` / `undo_change()` 里 `fp_before` 为空，`_wait_disk_change()` 返回 `False`，结果仍记录 `disk_verified: false`；服务端 `out["warning"]` 只在 `fp_before` 非空时才提示落盘失败，但前端 `changeCardHtml()` 只判断 `disk_verified === false` 就显示“修改已写入编辑器并调用保存，但未检测到工程文件落盘变化，请确认工程已真正保存？”，导致云端工程所有成功执行的修改卡片都出现误报——实际上 `pcb_Document.save()` 已成功且读回校验通过，并已同步到最新板图。
