@@ -4,6 +4,15 @@
 > 仓库：https://github.com/B612-shelter/PCB_Copilot
 > 本文件按版本持续记录迭代内容，配合 GitHub 提交历史作为连续开发记录。
 
+## 2026-12-26 · v0.3.21 — 离线打开本地 `.eprj3` / `.eprj2` 工程，不连接嘉立创也能看板图、用只读 AI 分析
+
+- **需求背景**：用户希望工作台能自己读懂嘉立创工程文件，不启动、不连接嘉立创 EDA 也能「一键离线使用」——直接看到 PCB 板图、器件、焊盘、网络、走线、过孔、铺铜分铜区，并继续使用工作台分析视图与只读 AI 工具。
+- **新增离线解析器（`core/local_project.py`）**：纯 Python 标准库。`.eprj3` 读取工程描述 JSON，从 `profile.pcbs` 定位 `pcb/*.epcb2` 并优先按 uuid 匹配主 PCB，解析 V3 日志文档（按 `(type,id)` 的 `ticket` 重放最终状态，空数据行视为删除），提取图层、板框 `POLY`、器件与封装 `PAD` / 独立 `PAD` / `PAD_NET`、`LINE` 走线、`VIA` 过孔、`POUR` 边框、`POURED` 实际铺铜（同一 `POUR` 的多个 `pourFill` 合并为一个 fill）、`FILL` 实心铜皮与 `NET`；`.eprj2` 以 SQLite 只读打开，PCB `dataStr` 为 V3 日志时复用同一 V3 解析，旧版 V2 位置数组日志也支持（提取 `COMPONENT` / `ATTR` / `PAD_NET` / 封装 `PAD` / `LINE` / `VIA` / `POUR` / `FILL` / `POLY` / `LAYER` / `NET`），并从 `components` / `devices` / `attributes` 表补全 V3 封装、器件文档与属性。输出统一经 `normalize_jlc_raw` / `finalize_snapshot`，标记 `source=local`、`offline=true`、`local_readonly=true`、`local_format`、`project_path`，DRC 为空态 `state=unknown,total=0`。
+- **服务端（`core/server.py`）**：新增 `POST /api/local/open`（body `{"path": "..."}`，返回 `board` 与 `jlc` 状态；不存在的路径返回 `NOT_FOUND`，`.epro2` / `.eprj` 等返回 `UNSUPPORTED_FORMAT` 与中文提示）；新增 `load_local()` 切换本地只读快照并断开嘉立创挂接、重置选中 / 高亮 / 预览；启动时加载本地缓存保留 `source=local` 且不标 stale，`_auto_reload_local()` 在工程文件仍存在时自动重读、缺失时标 stale 并追加提示；本地模式下 `sync_board` 重读 `project_path`（不挂接 EDA）；`run_drc` 明确返回「离线板图没有实时 DRC 数据」；`_write_block_reason` / `_jlc_control` 对本地快照返回只读提示；`select_component` / `highlight_net` / `clear_focus` 继续在本地工作台生效。
+- **AI（`core/ai.py`）**：系统提示词与 `build_board_context` 增加「本地工程文件离线解析快照」分支，明确其可做只读分析、不可声称改板 / 保存 / 运行实时 DRC，`drc.state=unknown` 不代表 DRC 通过。
+- **前端（`static/app.js`）**：「打开本地工程」弹窗默认「离线查看板图」模式，可切「用嘉立创 EDA 打开」；`.eprj3` / `.eprj2` 工程行在连接页同时提供橙色「离线查看」与「嘉立创」入口，文件选择框在离线模式下走 `openLocalFromPath()`；顶栏 / 左栏 / 概览 / AI 欢迎卡 / 连接页显示「本地工程 · EPRJx 离线只读」及只读说明；本地快照下板图工具栏同步按钮显示「重新读取」；运行实时 DRC 直接提示离线不含实时 DRC，不请求 EDA。
+- **实测**：① 官方 `samples/official-example/eprj3-example.eprj3` → 12 器件 / 25 焊盘 / 2 网络 / 2 走线 / 0 过孔 / 2 块铺铜（顶层 681.02 mm²、底层 847.18 mm²），24 个器件焊盘 + 1 个独立焊盘的位置 / 尺寸 / 旋转 / 层 / 网络与嘉立创实时校准快照 0 差异；② 真实「考核2」V3 日志备份（`.epru`，仅用于内部验证 V3 解析）40/41 器件位置旋转一致、216/216 个对应焊盘位置尺寸旋转网络 0 差异；③ `.eprj2` 官方快速入门示例 → 33 器件 / 83 焊盘 / 17 网络 / 98 走线 / 0 过孔 / 4 块 `FILL` 填充铜皮，97/97 贴近焊盘的走线端点网络吻合；`示例工程_FPC补强设计.eprj2`、`示例工程_彩色丝印设计.eprj2`（2 过孔）加载成功，无 PCB 的 3D 外壳 / 面板打印示例返回明确错误；④ 无头浏览器（Chrome headless 9226，1600×1000）实测两种格式均能在分析视图正确渲染，弹窗模式切换、连接页「离线查看」入口、内置示例切换均正常，整轮 `errors=[]`；⑤ API 实测离线 `select_component C1` / `highlight_net GND` 成功、`run_drc` 返回离线只读提示、`/api/jlc/sync` 在本地模式成功重读、重启后本地缓存自动恢复。已知边界：`.epro2` / `.eprj` 暂不支持离线解析；旧版 V2 `.eprj2` 文件未保存 `POURED` 填充的铺铜只显示边框；已保存的实际铺铜按文件数据如实绘制（不重新计算避让环）；`.eprj2` 新版 V3 的 SQLite 文档结构以现有样本与兼容分支验证，尚未用真实新版 `.eprj2` 逐一实测。`APP_VERSION` 升至 `0.3.21`，`README.md`、`CHANGELOG.md` 同步更新并推送 GitHub。
+
 ## 2026-12-26 · v0.3.20 — AI 副驾支持读取与受控修改过孔，解决「未连接网络」过孔无法处理的问题
 
 - **问题背景**：用户板图中两个过孔被检测为「未连接网络」，旧版 AI 副驾回答“受控修改只支持走线和铺铜，不能删除过孔，也读不到过孔的网络，请在嘉立创 EDA 里框选这两个过孔”，但实际板图快照已包含过孔网络，只是工具未向 AI 暴露过孔读取与修改能力。

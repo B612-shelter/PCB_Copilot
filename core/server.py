@@ -63,6 +63,7 @@ from .easyeda_skill import EasyEdaSkillService
 from .jlc import JlcBridge, JlcError
 from .mcp import JlcMcpClient, McpError
 from .inventory import InventoryError, InventoryService
+from .local_project import LocalProjectError, load_local_project
 
 HTML_ESCAPE_RE = re.compile(r"[^\w\u4e00-\u9fff.-]+")
 DESIGNATOR_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,15}$")
@@ -194,6 +195,7 @@ class AppContext:
         self.inventory = InventoryService()
         self._load_initial_board()
         self._auto_attach()
+        self._auto_reload_local()
 
     # ---------- 设置 / 桥接 ----------
     def _skill_enabled_setting(self) -> bool:
@@ -210,20 +212,29 @@ class AppContext:
 
     def _load_initial_board(self) -> None:
         loaded = None
+        cached_source = "jlc"
         if BOARD_CACHE_FILE.exists():
             try:
                 cached = json.loads(BOARD_CACHE_FILE.read_text(encoding="utf-8"))
                 if isinstance(cached, dict) and cached.get("components") is not None:
                     loaded = finalize_snapshot(cached)
-                    loaded["source"] = "jlc"
-                    loaded["is_demo"] = False
+                    cached_source = str(cached.get("source") or "jlc")
+                    if cached_source == "local" or cached.get("offline"):
+                        loaded["source"] = "local"
+                        loaded["is_demo"] = False
+                        loaded["offline"] = True
+                        loaded["local_readonly"] = True
+                    else:
+                        loaded["source"] = "jlc"
+                        loaded["is_demo"] = False
             except Exception:
                 loaded = None
         if loaded is None:
             loaded = finalize_snapshot(build_demo_board())
             self.state["stale"] = False
         else:
-            self.state["stale"] = True
+            # 本地离线板图可直接重新读文件，不按“缓存态”禁用；实时板图仍需自动挂接/同步
+            self.state["stale"] = cached_source != "local"
         self.snapshot = loaded
         self.state.update({"selected_component": None, "highlighted_net": None, "focus": None})
 
@@ -270,6 +281,26 @@ class AppContext:
                 self.sync_board()
             except Exception:
                 pass
+
+    def _auto_reload_local(self) -> None:
+        """启动时如果上次是本地离线工程且文件仍在，直接重新解析，保证展示的是磁盘最新内容。"""
+        if not self.snapshot or self.snapshot.get("source") != "local":
+            return
+        path = str(self.snapshot.get("project_path") or "").strip()
+        if not path or not Path(path).exists():
+            with self.lock:
+                self.state["stale"] = True
+            notes = self.snapshot.get("notes") if isinstance(self.snapshot.get("notes"), list) else []
+            note = "上次打开的本地工程文件已移动或删除，当前显示的是缓存快照；请重新选择工程文件。"
+            if note not in notes:
+                notes.append(note)
+            self.snapshot["notes"] = notes
+            return
+        try:
+            self.load_local(path, save_cache=False)
+        except Exception:
+            with self.lock:
+                self.state["stale"] = True
 
     def _alive_sessions(self) -> tuple[list[dict[str, Any]], str | None, str | None]:
         exe = self.bridge.resolve_exe()
@@ -613,6 +644,27 @@ class AppContext:
                 pass
             return self.board_payload()
 
+    def load_local(self, path: str, save_cache: bool = True) -> dict[str, Any]:
+        """离线只读打开本地 .eprj3 / .eprj2 工程：不依赖嘉立创 EDA，不修改工程文件。"""
+        raw_path = str(path or "").strip()
+        if not raw_path:
+            raise JlcError("请选择 .eprj3 或 .eprj2 工程文件。", "BAD_REQUEST")
+        try:
+            snap = load_local_project(raw_path)
+        except LocalProjectError as ex:
+            raise JlcError(ex.message, ex.code or "LOCAL_PARSE_ERROR") from ex
+        except Exception as ex:
+            raise JlcError(f"离线读取工程失败：{ex}", "LOCAL_PARSE_ERROR") from ex
+        with self.lock:
+            self.snapshot = snap
+            # 切换到离线只读板图时先取消嘉立创会话挂接，避免“已连接却读到本地快照”的歧义；
+            # 嘉立创编辑器本身不受影响，需要实时联动时在连接页重新连接即可。
+            self.attached_session = None
+            self._bump(selected_component=None, highlighted_net=None, focus=None, preview_change_id=None, stale=False)
+            if save_cache:
+                self._save_cache()
+            return self.board_payload()
+
     def attach_session(self, session_id: str, sync: bool = True) -> tuple[dict[str, Any], dict[str, Any] | None]:
         sid = (session_id or "").strip()
         if not sid:
@@ -698,8 +750,15 @@ class AppContext:
     def sync_board(self) -> dict[str, Any]:
         with self.lock:
             attached = self.attached_session
+            current_snap = self.snapshot or {}
+        # 本地离线工程：不连接 EDA 时“同步板图”= 重新读取磁盘工程文件（只读）
+        if not attached and current_snap.get("source") == "local":
+            lpath = str(current_snap.get("project_path") or "").strip()
+            if not lpath or not Path(lpath).exists():
+                raise JlcError("本地工程文件已被移动或删除，请重新选择工程文件打开。", "LOCAL_FILE_MISSING")
+            return self.load_local(lpath)
         if not attached:
-            raise JlcError("尚未连接嘉立创 EDA 会话，请先在连接中心连接一个会话。", "NO_SESSION")
+            raise JlcError("尚未连接嘉立创 EDA 会话，请先在连接中心连接一个会话，或离线打开本地 .eprj3 / .eprj2 工程。", "NO_SESSION")
         sid = attached["session_id"]
         # 刷新会话信息；如果会话已关闭给出明确提示
         alive, _exe, err = self._alive_sessions()
@@ -1153,8 +1212,10 @@ class AppContext:
         """当前是否允许写入/提议写入；返回 None 表示允许，否则返回给用户看的原因。"""
         with self.lock:
             snap = self.snapshot or {}
+            if snap.get("source") == "local":
+                return "当前是本地工程文件离线只读板图，不能直接修改；如需 AI 受控修改，请先连接嘉立创 EDA 并同步最新板图。"
             if snap.get("source") != "jlc":
-                return "当前是内置演示板，不能修改；请先在「连接」页打开并同步一个真实的嘉立创 EDA 工程。"
+                return "当前是内置演示板，不能修改；请先在「连接」页打开并同步一个真实的嘉立创 EDA 工程，或离线查看本地 .eprj3 / .eprj2 工程。"
             if not self.attached_session:
                 return "当前还是上次同步的缓存板图，尚未连接嘉立创 EDA 会话，无法修改；请先在「连接」页重新连接并同步。"
             if self.state.get("stale"):
@@ -2553,6 +2614,8 @@ return { saved: true, actual, created_id: createdId, rebuilt };
     def _jlc_control(self, method: str, *args: Any) -> tuple[bool, str]:
         if not self.attached_session:
             return False, "未连接嘉立创 EDA"
+        if self.snapshot.get("source") == "local":
+            return False, "当前离线板图为只读，未联动嘉立创 EDA"
         if self.snapshot.get("source") != "jlc":
             return False, "当前是演示板，未联动嘉立创"
         if not (self.settings.get("ui") or {}).get("allow_view_actions", True):
@@ -2637,7 +2700,14 @@ return { saved: true, actual, created_id: createdId, rebuilt };
         if name == "run_drc":
             with self.lock:
                 is_demo = self.snapshot.get("source") == "demo"
+                is_local = self.snapshot.get("source") == "local"
                 attached = self.attached_session
+            if is_local:
+                return {
+                    "ok": False,
+                    "error": "当前离线板图来自本地工程文件（只读），没有嘉立创实时 DRC 数据；请连接嘉立创 EDA 并同步后再运行实时 DRC。",
+                    "state": self.state_dict(),
+                }
             if is_demo:
                 with self.lock:
                     self.snapshot["checks"] = self.snapshot.get("checks") or []
@@ -3090,6 +3160,10 @@ class Handler(BaseHTTPRequestHandler):
                     self._json({"ok": False, "path": "", "error": {"message": res["error"], "code": "PICK_FAILED"}})
                 else:
                     self._json({"ok": True, "path": res.get("path") or ""})
+                return
+            if path == "/api/local/open":
+                payload = self.ctx.load_local(str(body.get("path") or ""))
+                self._json({"ok": True, "board": payload, "jlc": self.ctx.jlc_status(include_projects=False)})
                 return
             if path == "/api/jlc/open":
                 res = self.ctx.open_jlc(body.get("path"), bool(body.get("headless")))

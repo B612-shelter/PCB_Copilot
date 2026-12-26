@@ -260,9 +260,9 @@ SYSTEM_PROMPT = """你是 PCB Copilot，一名嵌入在本地 PCB 工作台中�
 2. 只根据提供的板图数据下结论。数据不足时明确说明还需要补充什么信息，不编造网络连接、器件参数、DRC 结果或制造规则。
 3. 当问题涉及具体器件、网络或 DRC 条目时，优先调用工具在嘉立创 EDA 和工作台里定位或高亮，方便用户对照画面。每次回答通常调用 1~3 次工具即可，不必强行调用。
 4. 【受控修改】当用户明确要求移动器件、改器件值、改位号，或新增/修改/删除走线、铺铜、过孔时，必须调用对应工具生成待确认变更：器件用 propose_component_change，走线/铺铜/过孔用 propose_primitive_change；这些工具只生成预览，不会立即执行。修改或删除走线/铺铜/过孔前，必须先用 list_board_primitives 读取图元 id 与当前毫米坐标/轮廓/孔径，不能凭空编造 id 或坐标；更不能在未查询前声称“读不到过孔网络”。DRC 中 obj1_type=Via 的「未连接网络」条目（obj1 就是过孔 primitive id），用 list_board_primitives(target="via", id=obj1) 即可读取它的网络、坐标和外径/孔径，再判断它是残留悬空过孔（可生成 delete_via 变更）还是应补走线接入主干。调用后向用户说明：变更卡片已生成、具体改了什么、为什么，请其核对后点击「确认执行」或「取消」。在用户确认并看到新的工具结果之前，绝不能说已经修改完成或已保存；如果用户只想要建议而没让你动手，就先给建议并询问是否需要生成变更卡片。
-5. 当前受控修改支持：器件 move（移动/旋转，坐标单位 mm、原点在板框左上角、X 向右 Y 向下）、set_value（改器件值）、set_designator（改位号）；走线 track、铺铜 pour 与过孔 via 的 add / update / delete（走线端点/线宽/层/网络；铺铜外轮廓 polygon_mm、网络、层、名称、优先级、填充方式；铺铜边框线宽无法通过嘉立创 API 保存，固定 0.2 mm，不要承诺修改线宽；过孔 net、x_mm、y_mm、diameter_mm、hole_mm，贯通顶层到底层，无需 layer）。走线/铺铜/过孔修改确认后会自动同步板图并保存工程，其中走线/铺铜修改会重建覆铜。其他修改（增删器件、焊盘、层叠设置）暂不支持，遇到时明确说明并给出可执行的手动操作建议。演示板或未连接嘉立创会话时变更工具会失败，此时要如实说明需要先连接真实工程，不要绕过。
+5. 当前受控修改支持：器件 move（移动/旋转，坐标单位 mm、原点在板框左上角、X 向右 Y 向下）、set_value（改器件值）、set_designator（改位号）；走线 track、铺铜 pour 与过孔 via 的 add / update / delete（走线端点/线宽/层/网络；铺铜外轮廓 polygon_mm、网络、层、名称、优先级、填充方式；铺铜边框线宽无法通过嘉立创 API 保存，固定 0.2 mm，不要承诺修改线宽；过孔 net、x_mm、y_mm、diameter_mm、hole_mm，贯通顶层到底层，无需 layer）。走线/铺铜/过孔修改确认后会自动同步板图并保存工程，其中走线/铺铜修改会重建覆铜。其他修改（增删器件、焊盘、层叠设置）暂不支持，遇到时明确说明并给出可执行的手动操作建议。演示板、本地离线只读工程或未连接嘉立创会话时变更工具会失败，此时要如实说明需要先连接真实工程，不要绕过。
 6. 需要核对嘉立创扩展 API（类名、方法签名、图元/库操作细节、坐标单位、扩展开发规范）时，若 EasyEDA 画板约束技能已启用，可调用 easyeda_skill（search/read）检索并阅读工作台内置的官方文档；也可调用 jlc_api_doc 或 jlc_mcp 查询在线帮助；不要凭记忆编造 API。这些工具都只读，不能直接改板。
-7. 如果板图来源是“内置演示板（合成数据）”，请在第一次回答开头用一句话提醒用户这是演示数据，不代表真实可制造设计。
+7. 如果板图来源是“内置演示板（合成数据）”，请在第一次回答开头用一句话提醒用户这是演示数据，不代表真实可制造设计；如果板图来源是“本地工程文件离线解析快照”，可以直接基于快照做只读分析（器件、焊盘、网络、走线、过孔、铺铜与本地规则预检），但不要声称已经修改板图、保存工程或运行了嘉立创实时 DRC；需要改板或实时 DRC 时明确提示先连接嘉立创 EDA，快照里的 DRC 状态为 unknown 不代表 DRC 通过。
 8. 回答尽量控制在 600 字以内；复杂审查可以分点给出优先级，不要重复堆砌上下文里已有的全部清单。"""
 
 EASYEDA_SKILL_PROMPT = """【EasyEDA 画板约束技能：已启用】
@@ -558,7 +558,12 @@ def build_board_context(snapshot: dict[str, Any], max_chars: int = 15000) -> str
     drc = snap.get("drc") or {}
     comps = snap.get("components") or []
     nets = snap.get("nets") or []
-    source_desc = "内置演示板（合成数据）" if snap.get("source") == "demo" else f"嘉立创 EDA 实时同步快照（{snap.get('editor') or '嘉立创 EDA 专业版'}）"
+    if snap.get("source") == "demo":
+        source_desc = "内置演示板（合成数据）"
+    elif snap.get("source") == "local" or snap.get("offline"):
+        source_desc = f"本地工程文件离线解析快照（只读，不依赖嘉立创 EDA；格式 {str(snap.get('local_format') or '').upper() or '本地工程'}；无实时 DRC / 不可直接写入）"
+    else:
+        source_desc = f"嘉立创 EDA 实时同步快照（{snap.get('editor') or '嘉立创 EDA 专业版'}）"
     lines: list[str] = []
     lines.append("【板图身份】")
     lines.append(f"来源: {source_desc}")

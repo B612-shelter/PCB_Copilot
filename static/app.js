@@ -219,9 +219,14 @@
   const sourceInfo = (snap = getSnap(), state = getState()) => {
     if (!snap) return { text: '未载入', cls: 'demo' };
     if (snap.source === 'demo') return { text: '合成演示板', cls: 'demo' };
+    if (snap.source === 'local' || snap.offline) {
+      const fmt = String(snap.local_format || '').toUpperCase();
+      return { text: `本地工程 · ${fmt ? fmt + ' ' : ''}离线只读`, cls: 'jlc' };
+    }
     if (state.stale) return { text: '上次同步缓存', cls: 'cache' };
     return { text: '嘉立创实时同步', cls: 'jlc' };
   };
+  const isLocalSnapshot = (snap = getSnap()) => !!(snap && (snap.source === 'local' || snap.offline));
   const providerById = (id) => S.providers.find((p) => p.id === id) || { id, label: id || '自定义', base_url: '', models: [], accent: '#94a3b8', hint: '' };
 
   // ========================================================================
@@ -1608,6 +1613,13 @@
     const src = sourceInfo(snap, state);
     const sb = $('#topSourceBadge');
     if (sb) { sb.className = `source-badge ${src.cls}`; sb.textContent = src.text; }
+    const syncBtn = $('#btnSyncBoard');
+    if (syncBtn) {
+      const sp = syncBtn.querySelector('span');
+      const local = isLocalSnapshot(snap);
+      if (sp) sp.textContent = local ? '重新读取' : '同步板图';
+      syncBtn.title = local ? '重新读取本地工程文件（离线只读，不连接嘉立创 EDA）' : '从嘉立创 EDA 重新同步板图';
+    }
 
     const jlc = S.jlc || {};
     const sess = jlc.sessions || [];
@@ -1756,6 +1768,7 @@
     const passChecks = checks.filter((c) => c.status === 'pass').length;
     const src = sourceInfo();
     const isDemo = snap.source === 'demo';
+    const isLocal = isLocalSnapshot(snap);
     const stale = !!getState().stale;
     const jlc = S.jlc || {};
     const connected = !!jlc.connected;
@@ -1766,7 +1779,7 @@
     const aiP = providerById(ai.provider);
     const bw = fmtNum(stats.board_w_mm ?? milToMm(snap.bounds?.w), 1);
     const bh = fmtNum(stats.board_h_mm ?? milToMm(snap.bounds?.h), 1);
-    const syncText = isDemo ? '内置演示数据' : (stale ? `缓存于 ${fmtTime(snap.synced_at)}` : `同步于 ${fmtTime(snap.synced_at)}`);
+    const syncText = isDemo ? '内置演示数据' : (isLocal ? `离线解析于 ${fmtTime(snap.synced_at)} · 只读` : (stale ? `缓存于 ${fmtTime(snap.synced_at)}` : `同步于 ${fmtTime(snap.synced_at)}`));
 
     // 工作流步骤
     let nextAssigned = false;
@@ -1777,8 +1790,12 @@
       return { title, desc, cls };
     };
     const steps = [
-      step('连接嘉立创', '本机 CLI 会话', connected, true),
-      step('同步板图', '快照 + 铺铜重绘', !isDemo && !stale, connected && (isDemo || stale)),
+      isLocal
+        ? step('本地工程', '离线只读 · 无需连接 EDA', true, false)
+        : step('连接嘉立创', '本机 CLI 会话', connected, true),
+      isLocal
+        ? step('载入板图', '快照 + 铺铜重绘', true, false)
+        : step('同步板图', '快照 + 铺铜重绘', !isDemo && !stale, connected && (isDemo || stale)),
       step('理解板图', '器件 · 网络 · BOM', true, false),
       step('审查与问答', 'DRC + AI 副驾', S.ui.chat.length > 0, !nextAssigned),
       step('迭代修改', '回到嘉立创落地', false, false),
@@ -1789,13 +1806,15 @@
       return `<div class="check-row"><div class="check-dot ${m.cls}">${icon(m.icon)}</div><div class="check-main"><div class="check-title">${esc(c.title)}</div><div class="check-detail">${esc(c.detail)}</div></div><span class="badge ${c.status === 'error' ? 'red' : c.status === 'warn' ? 'amber' : c.status === 'pass' ? 'green' : 'blue'}">${m.label}</span></div>`;
     }).join('');
 
-    const srcBadgeCls = isDemo ? 'gray' : stale ? 'amber' : 'teal';
-    const srcBadgeText = isDemo ? '合成演示数据' : stale ? '上次同步缓存' : '嘉立创实时同步';
+    const srcBadgeCls = isDemo ? 'gray' : (isLocal ? 'teal' : (stale ? 'amber' : 'teal'));
+    const srcBadgeText = isDemo ? '合成演示数据' : (isLocal ? `本地工程离线只读 · ${String(snap.local_format || '').toUpperCase()}` : (stale ? '上次同步缓存' : '嘉立创实时同步'));
     const descText = isDemo
       ? `内置演示板：${bw} × ${bh} mm、${stats.layer_count || 2} 层，包含 ${stats.components} 个器件、${stats.nets} 个网络与 ${totalDrc} 条示例 DRC 违规。它不来自任何真实工程，用于完整体验点选、高亮、审查与 AI 联动。`
-      : (stale
-        ? `这是上次从嘉立创 EDA 同步并缓存的板图（${syncText}），包含 ${stats.components} 个器件、${stats.nets} 个网络与 ${stats.tracks} 段走线。重新连接嘉立创会话后可再次同步。`
-        : `从嘉立创 EDA 同步的真实板图：${stats.components} 个器件、${stats.nets} 个网络、${stats.tracks} 段走线，DRC 当前 ${totalDrc} 项。点选器件、高亮网络都会同步到嘉立创编辑器。`);
+      : (isLocal
+        ? `本地工程离线解析的只读板图（${String(snap.local_format || '本地工程').toUpperCase()}）：${bw} × ${bh} mm、${stats.layer_count || 2} 层，包含 ${stats.components} 个器件、${stats.nets} 个网络、${stats.tracks} 段走线与 ${stats.vias || 0} 个过孔，不需要启动或连接嘉立创 EDA。实时 DRC、编辑器联动与受控修改需连接嘉立创后使用。`
+        : (stale
+          ? `这是上次从嘉立创 EDA 同步并缓存的板图（${syncText}），包含 ${stats.components} 个器件、${stats.nets} 个网络与 ${stats.tracks} 段走线。重新连接嘉立创会话后可再次同步。`
+          : `从嘉立创 EDA 同步的真实板图：${stats.components} 个器件、${stats.nets} 个网络、${stats.tracks} 段走线，DRC 当前 ${totalDrc} 项。点选器件、高亮网络都会同步到嘉立创编辑器。`));
 
     const suggestions = snap.components || [];
     const firstIc = suggestions.find((c) => /^U\d+/i.test(c.designator || '')) || suggestions[0];
@@ -2143,11 +2162,12 @@
     const stats = snap.stats || {};
     const src = sourceInfo();
     const isDemo = snap.source === 'demo';
+    const isLocal = isLocalSnapshot(snap);
     const stale = !!getState().stale;
     const w = fmtNum(stats.board_w_mm ?? milToMm(snap.bounds?.w));
     const h = fmtNum(stats.board_h_mm ?? milToMm(snap.bounds?.h));
     const rows = sideLayerRows(snap);
-    const syncText = isDemo ? '内置演示数据 · 不来自真实工程' : (stale ? `缓存于 ${fmtTime(snap.synced_at)} · 等待重新连接` : `同步于 ${fmtTime(snap.synced_at)}`);
+    const syncText = isDemo ? '内置演示数据 · 不来自真实工程' : (isLocal ? `离线解析于 ${fmtTime(snap.synced_at)} · 只读` : (stale ? `缓存于 ${fmtTime(snap.synced_at)} · 等待重新连接` : `同步于 ${fmtTime(snap.synced_at)}`));
     const layersHtml = rows.map((r) => {
       if (r.sep) return '<div class="layer-sep"></div>';
       const on = S.ui.layers[r.key] !== false;
@@ -2158,7 +2178,7 @@
         <div class="side-head"><span class="side-title">当前板图</span><button class="side-action" type="button" data-action="open-projects">${icon('folder')}切换</button></div>
         <div class="info-card">
           <div class="info-board">${esc(snap.board || '未命名板图')}</div>
-          <div class="info-proj">${esc(snap.title || '—')} <span class="badge ${isDemo ? 'gray' : stale ? 'amber' : 'teal'}">${src.text}</span></div>
+          <div class="info-proj">${esc(snap.title || '—')} <span class="badge ${isDemo ? 'gray' : (isLocal ? 'teal' : (stale ? 'amber' : 'teal'))}">${src.text}</span></div>
           <div class="info-grid">
             <div class="info-cell"><span>板框尺寸</span><b>${w} × ${h} mm</b></div>
             <div class="info-cell"><span>层数</span><b>${stats.layer_count ?? 2} 层板</b></div>
@@ -2176,7 +2196,7 @@
         <div class="net-search">${icon('search')}<input type="text" id="netSearch" value="${esc(S.ui.netQuery)}" placeholder="搜索网络名…" autocomplete="off" spellcheck="false"></div>
         <div class="net-list" id="netList"></div>
       </div>
-      <div class="side-tip">${icon('info')}<span>${isDemo ? '这是合成演示板，点选器件、高亮网络都在本地完成，不会操作任何嘉立创工程。' : '点击网络可高亮；点选器件或 DRC 标记时，会同步在嘉立创 EDA 中定位视图。'}</span></div>`;
+      <div class="side-tip">${icon('info')}<span>${isDemo ? '这是合成演示板，点选器件、高亮网络都在本地完成，不会操作任何嘉立创工程。' : (isLocal ? '这是本地工程离线只读板图：点选器件、高亮网络、查看铺铜都在本地完成，不会联动或修改嘉立创 EDA 工程；实时 DRC 与 AI 改板需先连接嘉立创。' : '点击网络可高亮；点选器件或 DRC 标记时，会同步在嘉立创 EDA 中定位视图。')}</span></div>`;
     renderNetList();
     renderAiTools();
     renderPourLegend();
@@ -2590,8 +2610,11 @@
     const projectRows = projects.length ? projects.slice(0, 4).map((p, i) => `<div class="project-item">
         <div class="project-item-ico">${icon('file')}</div>
         <div class="project-item-main"><div class="project-item-name">${esc(p.name || '未命名工程')}${p.is_bundled ? '<span class="badge teal">内置示例</span>' : ''}</div><div class="project-item-path">${esc(p.path || '')}</div></div>
-        <button class="btn ghost sm" type="button" data-action="open-project" data-index="${i}">打开</button>
-      </div>`).join('') : `<div class="notice">${icon('info')}<span>没有扫描到本地工程。可点顶部「打开本地工程…」直接选择 .eprj3 工程文件，或在“设置 → 嘉立创 EDA”里添加工程目录。</span></div>`;
+        <div style="display:flex;gap:6px;flex-shrink:0">
+          ${supportsLocalOffline(p.path) ? `<button class="btn primary sm" type="button" data-action="open-local-project" data-index="${i}">${icon('eye')}离线查看</button>` : ''}
+          <button class="btn ghost sm" type="button" data-action="open-project" data-index="${i}">${supportsLocalOffline(p.path) ? '嘉立创' : '打开'}</button>
+        </div>
+      </div>`).join('') : `<div class="notice">${icon('info')}<span>没有扫描到本地工程。可点顶部「打开本地工程…」直接选择 .eprj3 / .eprj2 工程文件离线查看，或在“设置 → 嘉立创 EDA”里添加工程目录。</span></div>`;
 
     
     const jlcBadge = connected ? '<span class="badge teal">已连接</span>' : (installed ? `<span class="badge amber">v${esc(jlc.version || '—')} · 已安装</span>` : '<span class="badge gray">未检测到</span>');
@@ -2633,7 +2656,7 @@
               <div class="kv-row"><span class="kv-label">安装状态</span><span class="kv-val">${installed ? `已检测到 · <span class="mono">v${esc(jlc.version || '—')}</span>` : '未找到 lceda-pro.exe'}</span></div>
               <div class="kv-row"><span class="kv-label">可执行文件</span><span class="kv-val mono">${esc(jlc.exe_path || '—')}</span></div>
               <div class="kv-row"><span class="kv-label">当前会话</span><span class="kv-val">${connected && att ? esc(att.title || '已连接') : '未连接（由上方「连接嘉立创」统一挂接）'}</span></div>
-              <div class="kv-row"><span class="kv-label">工作台板图</span><span class="kv-val">${snap.source === 'demo' ? '合成演示板（内置）' : `${esc(snap.board || '—')} · ${stats.components ?? 0} 器件${getState().stale ? ' · 缓存' : ' · 已同步'}`}</span></div>
+              <div class="kv-row"><span class="kv-label">工作台板图</span><span class="kv-val">${snap.source === 'demo' ? '合成演示板（内置）' : (snap.source === 'local' || snap.offline ? `本地离线只读 · ${esc(snap.board || '—')} · ${stats.components ?? 0} 器件（${esc(String(snap.local_format || '本地').toUpperCase())}）` : `${esc(snap.board || '—')} · ${stats.components ?? 0} 器件${getState().stale ? ' · 缓存' : ' · 已同步'}`)}</span></div>
               <div class="kv-row"><span class="kv-label">MCP 模式</span><span class="kv-val">${mcpRunning ? `<span class="badge teal">运行中</span> <span class="mono">PID ${esc(mcp.pid ?? '—')} · 端口 ${esc(mcp.port ?? '—')}</span> · ${esc(mcp.tool_count ?? (mcp.tools || []).length)} 个工具` : (mcp.installed ? '<span class="badge gray">未启动</span> 首次调用时自动启动' : '<span class="badge amber">未检测到嘉立创</span>')}</span></div>
               <div class="kv-row"><span class="kv-label">受控写入</span><span class="kv-val">${writesOn ? '<span class="badge green">已开启</span> AI 可生成待确认变更（move / set_value / set_designator）' : '<span class="badge gray">已关闭</span> AI 只能分析，不能提议修改板图'}</span></div>
             </div>
@@ -2696,7 +2719,7 @@
           <div class="cc-section-label">推荐流程 <span>三步开始</span></div>
           <div class="prompt-list">
             <div class="prompt-card" style="cursor:default;transform:none"><div class="prompt-ico">${icon('key')}</div><div class="prompt-main"><div class="prompt-title">1 · 接入 AI</div><div class="prompt-desc">选择常用服务商，填入 API Key，测试连接通过后保存</div></div></div>
-            <div class="prompt-card" style="cursor:default;transform:none"><div class="prompt-ico">${icon('plug')}</div><div class="prompt-main"><div class="prompt-title">2 · 连接嘉立创 EDA</div><div class="prompt-desc">打开工程 → 在连接中心连接嘉立创 → 到板图工作区点「同步板图」载入板图与 DRC</div></div></div>
+            <div class="prompt-card" style="cursor:default;transform:none"><div class="prompt-ico">${icon('plug')}</div><div class="prompt-main"><div class="prompt-title">2 · 打开工程与连接嘉立创（可选）</div><div class="prompt-desc">打开本地工程可直接选 .eprj3 / .eprj2 离线只读查看；需要实时 DRC 或 AI 改板时再连接嘉立创 EDA</div></div></div>
             <div class="prompt-card" style="cursor:default;transform:none"><div class="prompt-ico">${icon('sparkles')}</div><div class="prompt-main"><div class="prompt-title">3 · 在板图里问 AI</div><div class="prompt-desc">AI 会选中器件、高亮网络，并把动作同步到嘉立创编辑器</div></div></div>
           </div>
         </div>
@@ -2716,8 +2739,8 @@
       </div>
 
       <div class="connect-steps">
-        <div class="cstep"><div class="cstep-num">01</div><div><div class="cstep-title">打开嘉立创工程</div><div class="cstep-desc">启动嘉立创 EDA 专业版并打开一个 .eprj3 工程，或直接点「打开本地工程…」选择工程文件；没有现成工程也可以“打开示例工程”体验完整流程。</div></div></div>
-        <div class="cstep"><div class="cstep-num">02</div><div><div class="cstep-title">连接嘉立创并同步板图</div><div class="cstep-desc">在连接中心点「连接嘉立创」统一挂接运行中的会话；到板图工作区点「同步板图」，工作台通过官方 CLI 读取器件、焊盘、网络、走线、铺铜与 DRC，并在分析视图里实时重绘。</div></div></div>
+        <div class="cstep"><div class="cstep-num">01</div><div><div class="cstep-title">打开工程（可离线查看）</div><div class="cstep-desc">点「打开本地工程…」选择 <span class="mono">.eprj3</span> 或 <span class="mono">.eprj2</span> 即可直接离线查看板图、器件、网络、走线、过孔与铺铜（只读，无需启动嘉立创）；需要实时 DRC 或 AI 改板时，再用嘉立创 EDA 打开并连接。</div></div></div>
+        <div class="cstep"><div class="cstep-num">02</div><div><div class="cstep-title">连接嘉立创并同步板图（可选）</div><div class="cstep-desc">只离线查看可以跳过这一步。需要实时联动时，在连接中心点「连接嘉立创」挂接运行中的会话；工作台通过官方 CLI 读取最新器件、焊盘、网络、走线、铺铜与 DRC，并在分析视图里实时重绘。</div></div></div>
         <div class="cstep"><div class="cstep-num">03</div><div><div class="cstep-title">与 AI 副驾协作</div><div class="cstep-desc">在板图右侧提问，AI 会自动选中器件、高亮网络、运行 DRC，并给出可执行的审查与改进建议。</div></div></div>
       </div>
     </div>`;
@@ -3067,7 +3090,7 @@ function constraintState() {
     const comps = snap.components || [];
     const target = comps.find((c) => /^U3$/i.test(c.designator || '')) || comps.find((c) => /^U\d+/i.test(c.designator || '')) || comps[0];
     const explainPrompt = target ? `请解释 ${target.designator} 的作用、焊盘网络连接和布局注意事项。` : PROMPTS.review;
-    const srcText = snap.source === 'demo' ? '内置演示板 · 合成数据' : (getState().stale ? '上次同步缓存' : '嘉立创 EDA 实时同步');
+    const srcText = snap.source === 'demo' ? '内置演示板 · 合成数据' : (isLocalSnapshot(snap) ? `本地工程 · 离线只读（${String(snap.local_format || '本地工程').toUpperCase()}）` : (getState().stale ? '上次同步缓存' : '嘉立创 EDA 实时同步'));
     root.innerHTML = `<div class="welcome-card">
       <div class="welcome-kicker">PCB COPILOT · COPILOT READY</div>
       <div class="welcome-title">你好，我是你的板图 AI 副驾</div>
@@ -3936,6 +3959,11 @@ function constraintState() {
 
   async function syncBoard({ from = 'button', goBoard = true } = {}) {
     if (S.ui.syncing) return false;
+    // 本地离线工程：同步板图 = 重新读取磁盘上的工程文件（只读），不要求连接嘉立创 EDA
+    const curSnap = getSnap();
+    if (isLocalSnapshot(curSnap) && curSnap.project_path) {
+      return openLocalFromPath(curSnap.project_path, { from: 'sync', goBoard });
+    }
     // 没有挂接会话但存在运行中的会话：自动挂接第一个，减少一次点击
     if (!S.jlc.attached_session) {
       const alive = S.jlc.sessions || [];
@@ -4039,6 +4067,59 @@ function constraintState() {
     if (p && p.path) openProjectFromPath(p.path);
   }
 
+  function supportsLocalOffline(path) {
+    const s = String(path || '').trim().toLowerCase();
+    return s.endsWith('.eprj3') || s.endsWith('.eprj2');
+  }
+
+  function openLocalProjectByIndex(idx) {
+    const p = (S.jlc.recent_projects || [])[idx];
+    if (p && p.path) openLocalFromPath(p.path);
+  }
+
+  /** 离线直接读取本地 .eprj3 / .eprj2 工程（不启动、不连接嘉立创 EDA），载入分析视图 */
+  async function openLocalFromPath(path, { from = 'picker', goBoard = true } = {}) {
+    path = String(path || '').trim();
+    if (!path) { toast('请选择 .eprj3 或 .eprj2 工程文件', 'warn'); return false; }
+    if (S.ui.projectOpening || S.ui.syncing) return false;
+    const isSync = from === 'sync';
+    if (isSync) S.ui.syncing = true; else S.ui.projectOpening = true;
+    if (goBoard && S.view !== 'board') setView('board');
+    showStageLoading(true, isSync ? '正在重新读取本地工程…' : '正在离线读取本地工程…', '直接解析 .eprj3 / .eprj2 板图数据，不需要启动嘉立创 EDA');
+    syncBoardLoadingUI();
+    if (S.ui.modal && S.ui.modal.type === 'projects') renderProjectsModal();
+    try {
+      const res = await apiPost('/api/local/open', { path });
+      if (!res || !res.ok) throw new Error(res?.error?.message || '离线读取工程失败');
+      closeModal();
+      S.board.snapshot = res.board.snapshot;
+      S.board.state = { ...S.board.state, ...res.board.state };
+      if (res.jlc) S.jlc = { ...S.jlc, ...res.jlc, connected: false, attached_session: null };
+      S.ui.netQuery = '';
+      afterSnapshotChange({ fit: true });
+      const snap = res.board.snapshot || {};
+      const st = snap.stats || {};
+      const fmt = String(snap.local_format || '').toUpperCase() || '本地工程';
+      toast(`${isSync ? '已重新读取' : '已离线读取'}「${snap.title || snap.board || '本地工程'}」：${st.components ?? 0} 个器件 / ${st.nets ?? 0} 个网络 / ${st.tracks ?? 0} 段走线（${fmt} 本地只读）`, 'success', 4600);
+      if (snap.local_note) toast(snap.local_note, 'info', 5200);
+      if (res.board.warning) toast(res.board.warning, 'warn', 5200);
+      return true;
+    } catch (err) {
+      toast((isSync ? '重新读取失败：' : '离线读取失败：') + (err.message || String(err)), 'error', 6000);
+      if (S.ui.modal && S.ui.modal.type === 'projects') renderProjectsModal();
+      else if (S.view === 'connect') renderConnect();
+      else if (S.view === 'board') renderBoardSide();
+      return false;
+    } finally {
+      S.ui.projectOpening = false;
+      S.ui.syncing = false;
+      showStageLoading(false);
+      syncBoardLoadingUI();
+      if (S.view === 'board') renderBoardSide();
+      updateTopbar();
+    }
+  }
+
   // ==========================================================================
   // 审查 / BOM / 设置动作
   // ========================================================================
@@ -4048,6 +4129,10 @@ function constraintState() {
     if (!snap) return;
     if (snap.source === 'demo') {
       toast('这是合成演示板，DRC 结果是内置示例数据。连接真实工程后可运行嘉立创实时 DRC。', 'info', 4200);
+      return;
+    }
+    if (isLocalSnapshot(snap)) {
+      toast('当前离线板图来自本地工程文件（只读），不包含嘉立创实时 DRC；请先连接嘉立创 EDA 并同步最新板图后再运行 DRC。', 'info', 5200);
       return;
     }
     if (!S.jlc.connected) {
@@ -4491,6 +4576,7 @@ function constraintState() {
   // ========================================================================
   async function openProjectPicker() {
     S.ui.modal = { type: 'projects' };
+    S.ui.projectMode = 'local';
     S.ui.projects = S.jlc.recent_projects || [];
     S.ui.projectsLoading = true;
     renderProjectsModal();
@@ -4519,7 +4605,8 @@ function constraintState() {
         if (S.ui.modal?.type === 'projects') renderProjectsModal();
         return;
       }
-      await openProjectFromPath(chosen);
+      if ((S.ui.projectMode || 'local') === 'eda') await openProjectFromPath(chosen);
+      else await openLocalFromPath(chosen);
     } catch (err) {
       S.ui.projectPicking = false;
       if (S.ui.modal?.type === 'projects') renderProjectsModal();
@@ -4532,37 +4619,52 @@ function constraintState() {
     if (!root || S.ui.modal?.type !== 'projects') return;
     const list = S.ui.projects || [];
     const picking = !!S.ui.projectPicking;
-    const busy = !!S.ui.projectOpening || picking;
+    const busy = !!S.ui.projectOpening || !!S.ui.syncing || picking;
+    const mode = S.ui.projectMode === 'eda' ? 'eda' : 'local';
+    const localMode = mode === 'local';
     const rows = list.length ? list.map((p, i) => `<div class="project-item">
         <div class="project-item-ico">${icon('file')}</div>
         <div class="project-item-main">
           <div class="project-item-name">${esc(p.name || '未命名工程')}${p.is_bundled ? '<span class="badge teal">内置示例</span>' : ''}</div>
           <div class="project-item-path">${esc(p.path || '')}</div>
         </div>
-        <button class="btn primary sm" type="button" data-picker-idx="${i}" ${busy ? 'disabled' : ''}>${icon('folder')}打开</button>
-      </div>`).join('') : `<div class="project-empty">${S.ui.projectsLoading ? '正在扫描本地工程…' : '没有找到可打开的工程。点击下方「选择工程文件…」从电脑里选择 .eprj3 文件，或先启动嘉立创 EDA 并保存一个工程。'}</div>`;
+        <button class="btn ${localMode ? 'primary' : 'ghost'} sm" type="button" data-picker-idx="${i}" ${busy ? 'disabled' : ''}>${icon(localMode ? 'eye' : 'folder')}${localMode ? '离线查看' : '打开'}</button>
+      </div>`).join('') : `<div class="project-empty">${S.ui.projectsLoading ? '正在扫描本地工程…' : (localMode ? '没有扫描到可离线查看的工程。点击下方「选择工程文件…」从电脑里选择 .eprj3 / .eprj2 文件。' : '没有找到可打开的工程。点击下方「选择工程文件…」从电脑里选择 .eprj3 文件，或先启动嘉立创 EDA 并保存一个工程。')}</div>`;
     root.innerHTML = `<div class="modal-backdrop">
-      <div class="modal sm" role="dialog" aria-modal="true" aria-label="打开嘉立创工程">
+      <div class="modal sm" role="dialog" aria-modal="true" aria-label="打开工程">
         <div class="modal-head">
-          <div><h2 class="modal-title">${icon('folder')}打开嘉立创工程</h2><div class="modal-sub">从电脑选择一个本地工程文件，或直接点下方已扫描的工程；工作台会启动或复用嘉立创 EDA 会话，并载入板图与 DRC。</div></div>
+          <div><h2 class="modal-title">${icon('folder')}打开工程</h2><div class="modal-sub">${localMode ? '离线直接读取本地 .eprj3 / .eprj2 工程，不启动、不连接嘉立创 EDA；载入板图后进入分析视图（只读）。' : '从电脑选择一个本地工程文件，或直接点下方已扫描的工程；工作台会启动或复用嘉立创 EDA 会话，并载入板图与 DRC。'}</div></div>
           <button type="button" class="icon-btn" data-close-modal title="关闭" ${busy ? 'disabled' : ''}>${icon('x')}</button>
         </div>
         <div class="modal-body">
+          <div class="segmented" style="margin-bottom:12px" role="group" aria-label="打开方式">
+            <button type="button" class="${localMode ? 'active' : ''}" data-project-mode="local" ${busy ? 'disabled' : ''}>${icon('eye')}离线查看板图</button>
+            <button type="button" class="${!localMode ? 'active' : ''}" data-project-mode="eda" ${busy ? 'disabled' : ''}>${icon('play')}用嘉立创 EDA 打开</button>
+          </div>
           <div class="project-list">${rows}</div>
           <div class="project-manual">
-            <button class="btn primary" id="btnPickProject" type="button" ${busy ? 'disabled' : ''}>${icon('folder')}${busy ? (picking ? '正在选择…' : '正在打开…') : '选择工程文件…'}</button>
-            <span class="project-pick-hint">从电脑选择 <span class="mono">.eprj3</span> 工程文件，不用手输路径</span>
+            <button class="btn primary" id="btnPickProject" type="button" ${busy ? 'disabled' : ''}>${icon('folder')}${busy ? (picking ? '正在选择…' : (localMode ? '正在离线读取…' : '正在打开…')) : (localMode ? '选择工程文件并离线查看…' : '选择工程文件…')}</button>
+            <span class="project-pick-hint">${localMode ? '从电脑选择 <span class="mono">.eprj3</span> / <span class="mono">.eprj2</span> 工程文件，直接离线解析' : '从电脑选择 <span class="mono">.eprj3</span> 工程文件，不用手输路径'}</span>
           </div>
-          <div class="project-hint">支持嘉立创 EDA 专业版工程文件：<span class="mono">.eprj3</span>、<span class="mono">.eprj2</span>、<span class="mono">.epro2</span>、<span class="mono">.eprj</span>。若工程是备份压缩包，请先在嘉立创 EDA 中打开 / 另存为工程文件。<br>内置示例工程：<span class="mono">samples\\official-example\\eprj3-example.eprj3</span></div>
+          <div class="project-hint">${localMode
+            ? '离线查看为只读，不启动、不连接嘉立创 EDA，支持 <span class="mono">.eprj3</span> 与 <span class="mono">.eprj2</span>（新旧版本格式均可）；可查看器件、焊盘、网络、走线、过孔、铺铜与本地规则预检。需要实时 DRC 或让 AI 改板时，请切换到「用嘉立创 EDA 打开」并连接。<br>内置示例工程：<span class="mono">samples\\official-example\\eprj3-example.eprj3</span>'
+            : '用嘉立创 EDA 打开支持：<span class="mono">.eprj3</span>、<span class="mono">.eprj2</span>、<span class="mono">.epro2</span>、<span class="mono">.eprj</span>；会启动或复用嘉立创 EDA 会话并同步实时板图与 DRC。若工程是备份压缩包，请先在嘉立创 EDA 中打开 / 另存为工程文件。<br>内置示例工程：<span class="mono">samples\\official-example\\eprj3-example.eprj3</span>'}</div>
         </div>
       </div>
     </div>`;
     const bc = root.querySelector('.modal-backdrop');
     bc?.addEventListener('mousedown', (e) => { if (e.target === bc && !busy) closeModal(); });
     root.querySelectorAll('[data-close-modal]').forEach((b) => b.addEventListener('click', () => { if (!busy) closeModal(); }));
+    root.querySelectorAll('[data-project-mode]').forEach((b) => b.addEventListener('click', () => {
+      if (busy) return;
+      S.ui.projectMode = b.dataset.projectMode === 'eda' ? 'eda' : 'local';
+      renderProjectsModal();
+    }));
     root.querySelectorAll('[data-picker-idx]').forEach((b) => b.addEventListener('click', () => {
       const p = (S.ui.projects || [])[Number(b.dataset.pickerIdx)];
-      if (p && p.path) openProjectFromPath(p.path);
+      if (!p || !p.path) return;
+      if (localMode) openLocalFromPath(p.path);
+      else openProjectFromPath(p.path);
     }));
     $('#btnPickProject')?.addEventListener('click', pickProjectFile);
   }
@@ -5886,6 +5988,7 @@ function constraintState() {
       case 'load-demo': loadDemo(); break;
       case 'jlc-launch': launchJlc(el); break;
       case 'open-project': openProjectByIndex(Number(el.dataset.index)); break;
+      case 'open-local-project': openLocalProjectByIndex(Number(el.dataset.index)); break;
       case 'test-ai-current': testCurrentAi(); break;
       case 'open-settings-jlc': openSettings('jlc'); break;
       case 'mcp-start': connectJlc(); break;
