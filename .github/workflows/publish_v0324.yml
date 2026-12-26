@@ -23,7 +23,7 @@ jobs:
           data = lzma.decompress(base64.b85decode(''.join(parts).encode('ascii')), format=lzma.FORMAT_RAW, filters=[{'id': lzma.FILTER_LZMA2}])
           pathlib.Path('/tmp/v0324.patch').write_bytes(data)
           PY
-          git -c core.autocrlf=false apply --whitespace=nowarn /tmp/v0324.patch
+          git -c core.autocrlf=false apply --unidiff-zero --whitespace=nowarn /tmp/v0324.patch
           rm -rf .github
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
