@@ -63,6 +63,7 @@ from .easyeda_skill import EasyEdaSkillService
 from .jlc import JlcBridge, JlcError
 from .mcp import JlcMcpClient, McpError
 from .inventory import InventoryError, InventoryService
+from .lcsc_ai import lcsc_ai_tool, lcsc_status
 from .local_project import LocalProjectError, load_local_project
 
 HTML_ESCAPE_RE = re.compile(r"[^\w\u4e00-\u9fff.-]+")
@@ -2828,6 +2829,9 @@ return { saved: true, actual, created_id: createdId, rebuilt };
             res.setdefault("state", self.state_dict())
             return res
 
+        if name.startswith("lcsc_"):
+            return lcsc_ai_tool(name, args)
+
         return {"ok": False, "error": f"未知工具：{name}", "state": self.state_dict()}
 
     # ---------- 直接操作 / 截屏 ----------
@@ -2962,6 +2966,7 @@ class Handler(BaseHTTPRequestHandler):
                     "changes": self.ctx.list_changes(),
                     "inventory": self.ctx.inventory.snapshot(),
                     "easyeda_skill": self.ctx.easyeda_skill.status(),
+                    "lcsc": lcsc_status(),
                     "ai_history": self.ctx.get_ai_history(),
                 })
                 return
@@ -2973,6 +2978,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/inventory/lcsc/status":
                 self._json({"ok": True, **self.ctx.inventory.lcsc_status()})
+                return
+            if path == "/api/lcsc/status":
+                self._json({"ok": True, "lcsc": lcsc_status()})
                 return
             if path == "/api/settings":
                 self._json({"ok": True, "settings": self.ctx.public_settings()})

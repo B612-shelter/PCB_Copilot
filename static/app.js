@@ -2687,7 +2687,7 @@
             <div class="cc-head-main">
               <div class="cc-kicker">CONNECTOR 02 · INTELLIGENCE</div>
               <div class="cc-title">AI 模型接口 ${aiBadge}</div>
-              <div class="cc-desc">兼容 OpenAI Chat Completions 协议：DeepSeek、通义千问、豆包方舟、智谱、Kimi、OpenAI、Ollama 或任意自建网关。AI 会调用工具选中器件、高亮网络与运行 DRC。</div>
+              <div class="cc-desc">兼容 OpenAI Chat Completions 协议：DeepSeek、通义千问、豆包方舟、智谱、Kimi、OpenAI、Ollama 或任意自建网关。AI 会调用工具选中器件、高亮网络与运行 DRC，并可通过立创商城 MCP 查询元器件价格、库存状态、参数、替代料与规格书。</div>
             </div>
           </div>
           <div class="kv-table">
@@ -2716,7 +2716,7 @@
           <div class="prompt-list">
             <div class="prompt-card" style="cursor:default;transform:none"><div class="prompt-ico">${icon('key')}</div><div class="prompt-main"><div class="prompt-title">1 · 接入 AI</div><div class="prompt-desc">选择常用服务商，填入 API Key，测试连接通过后保存</div></div></div>
             <div class="prompt-card" style="cursor:default;transform:none"><div class="prompt-ico">${icon('plug')}</div><div class="prompt-main"><div class="prompt-title">2 · 打开工程与连接嘉立创（可选）</div><div class="prompt-desc">打开本地工程可直接选 .eprj3 / .eprj2 离线只读查看；需要实时 DRC 或 AI 改板时再连接嘉立创 EDA</div></div></div>
-            <div class="prompt-card" style="cursor:default;transform:none"><div class="prompt-ico">${icon('sparkles')}</div><div class="prompt-main"><div class="prompt-title">3 · 在板图里问 AI</div><div class="prompt-desc">AI 会选中器件、高亮网络，并把动作同步到嘉立创编辑器</div></div></div>
+            <div class="prompt-card" style="cursor:default;transform:none"><div class="prompt-ico">${icon('sparkles')}</div><div class="prompt-main"><div class="prompt-title">3 · 在板图里问 AI</div><div class="prompt-desc">AI 会选中器件、高亮网络并同步到嘉立创编辑器；也可以直接问它元器件价格、库存状态、参数、替代料和规格书</div></div></div>
           </div>
         </div>
       </div>
@@ -3268,6 +3268,8 @@ function constraintState() {
       else if (t.name === 'run_drc') arg = '实时检查';
       else if (t.name === 'jlc_api_doc') arg = t.args.class_name || t.args.method_name || t.args.search || 'API 文档';
       else if (t.name === 'jlc_mcp') arg = [t.args.action, t.args.path || t.args.query].filter(Boolean).join(' · ') || 'MCP';
+      else if (t.name === 'lcsc_search_components') arg = t.args.keyword || '搜索元器件';
+      else if (t.name === 'lcsc_get_component_detail' || t.name === 'lcsc_find_alternatives' || t.name === 'lcsc_get_datasheet_info') arg = t.args.product_code || '';
     }
     const argHtml = arg ? `<span class="tool-arg">${esc(arg)}</span>` : '';
     const sumHtml = status !== 'running' && t.summary ? `<span class="tool-summary" title="${esc(t.summary)}">${esc(t.summary)}</span>` : '';

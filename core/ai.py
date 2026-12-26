@@ -13,6 +13,7 @@ from typing import Any, Callable
 
 from .board import MIL_TO_MM, is_power_net
 from .config import EASYEDA_SKILL_DIR, REVIEW_SKILL_DIR, SKILLS_DIR, ai_is_configured
+from .lcsc_ai import LCSC_SYSTEM_PROMPT, LCSC_TOOLS
 
 TOOL_LABELS = {
     "select_component": "定位器件",
@@ -26,6 +27,10 @@ TOOL_LABELS = {
     "jlc_api_doc": "查询嘉立创 API",
     "jlc_mcp": "嘉立创 MCP",
     "easyeda_skill": "EasyEDA 画板约束技能",
+    "lcsc_search_components": "立创商城搜索",
+    "lcsc_get_component_detail": "立创商品详情",
+    "lcsc_find_alternatives": "立创替代料",
+    "lcsc_get_datasheet_info": "立创规格书",
 }
 
 TOOLS: list[dict[str, Any]] = [
@@ -250,10 +255,10 @@ TOOLS: list[dict[str, Any]] = [
             },
         },
     },
-]
+] + LCSC_TOOLS
 
 SYSTEM_PROMPT = """你是 PCB Copilot，一名嵌入在本地 PCB 工作台中的资深硬件 / PCB 工程师 AI 副驾。
-你可以看到当前板图的结构化快照，并可通过工具在工作台和嘉立创 EDA 专业版中选中器件、高亮网络、运行实时 DRC、查询嘉立创扩展 API 文档，以及检索内置的 EasyEDA API Skill 文档；对器件、走线、铺铜和过孔的修改只能以“待确认变更”的方式提议。
+你可以看到当前板图的结构化快照，并可通过工具在工作台和嘉立创 EDA 专业版中选中器件、高亮网络、运行实时 DRC、查询嘉立创扩展 API 文档、检索内置的 EasyEDA API Skill 文档，以及通过立创商城 MCP 查询元器件价格 / 库存状态 / 参数 / 替代料 / 规格书；对器件、走线、铺铜和过孔的修改只能以“待确认变更”的方式提议。
 
 回答要求：
 1. 用中文回答，先给结论，再给依据和可执行建议；用 Markdown 小标题、列表、表格组织内容，避免空泛套话。
@@ -1121,6 +1126,8 @@ def run_agent_chat(
     system = (
         SYSTEM_PROMPT
         + "\n\n"
+        + LCSC_SYSTEM_PROMPT
+        + "\n\n"
         + skill_block
         + "\n\n当前板图上下文（由本地工作台实时注入）：\n"
         + build_board_context(snapshot)
@@ -1235,7 +1242,8 @@ def run_agent_chat(
                 ev["info"] = res["info"]
             emit(ev)
             tool_msg = {k: v for k, v in res.items() if k not in ("state",)}
-            api_messages.append({"role": "tool", "tool_call_id": tc["id"], "content": json.dumps(tool_msg, ensure_ascii=False)[:6000]})
+            content_limit = 14000 if name.startswith("lcsc_") else 6000
+            api_messages.append({"role": "tool", "tool_call_id": tc["id"], "content": json.dumps(tool_msg, ensure_ascii=False)[:content_limit]})
 
     emit({"type": "done", "content": "".join(full_text_parts)})
 
