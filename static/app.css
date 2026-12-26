@@ -954,8 +954,9 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .project-item-main { flex: 1; min-width: 0; }
 .project-item-name { display: flex; align-items: center; gap: 6px; font-size: 12.8px; font-weight: 640; color: #edf3fd; }
 .project-item-path { font: 500 10.8px var(--mono); color: var(--faint); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.project-manual { display: flex; gap: 7px; margin-top: 12px; }
-.project-manual .input { flex: 1; }
+.project-manual { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+.project-manual .btn { flex: 0 0 auto; }
+.project-pick-hint { font-size: 11.5px; color: var(--muted); line-height: 1.5; flex: 1 1 auto; }
 .project-hint { font-size: 11.5px; color: var(--faint); line-height: 1.6; margin-top: 10px; }
 .project-empty { padding: 20px 14px; text-align: center; border-radius: 12px; border: 1px dashed var(--line); color: var(--muted); font-size: 12px; line-height: 1.7; }
 

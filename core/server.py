@@ -10,6 +10,7 @@ import mimetypes
 import os
 import re
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -450,6 +451,36 @@ class AppContext:
             self.attached_session = None
             self.state["preview_change_id"] = None
         return self.jlc_status()
+
+    def pick_project_file(self, initial: str | None = None) -> dict[str, Any]:
+        """在用户桌面弹出系统文件选择框，返回选中的工程绝对路径（取消时 path 为空）。"""
+        helper = BASE_DIR / "core" / "pick_project.py"
+        exe = Path(sys.executable)
+        if exe.name.lower() == "pythonw.exe":
+            cand = exe.with_name("python.exe")
+            if cand.exists():
+                exe = cand
+        cmd = [str(exe), str(helper)]
+        if initial:
+            cmd += ["--initial", str(initial)]
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            proc = subprocess.run(cmd, capture_output=True, timeout=600, creationflags=flags)
+        except subprocess.TimeoutExpired:
+            return {"path": "", "cancelled": True}
+        except Exception as ex:
+            return {"path": "", "error": f"打开文件选择框失败：{ex}"}
+        lines = [line for line in proc.stdout.decode("utf-8", "replace").splitlines() if line.strip()]
+        if not lines:
+            err = proc.stderr.decode("utf-8", "replace").strip()
+            return {"path": "", "error": err[:300] or "文件选择框未返回结果"}
+        try:
+            data = json.loads(lines[-1])
+        except Exception as ex:
+            return {"path": "", "error": f"文件选择框返回异常：{ex}"}
+        if not data.get("ok"):
+            return {"path": "", "error": str(data.get("error") or "打开文件选择框失败")}
+        return {"path": str(data.get("path") or "")}
 
     def open_jlc(self, path: str | None = None, headless: bool = False) -> dict[str, Any]:
         path = (path or "").strip() or None
@@ -1583,6 +1614,13 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     res = self.ctx.undo_change(cid)
                 self._json(res)
+                return
+            if path == "/api/jlc/pick-project":
+                res = self.ctx.pick_project_file(body.get("initial"))
+                if res.get("error"):
+                    self._json({"ok": False, "path": "", "error": {"message": res["error"], "code": "PICK_FAILED"}})
+                else:
+                    self._json({"ok": True, "path": res.get("path") or ""})
                 return
             if path == "/api/jlc/open":
                 res = self.ctx.open_jlc(body.get("path"), bool(body.get("headless")))

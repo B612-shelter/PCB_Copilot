@@ -4,6 +4,14 @@
 > 仓库：https://github.com/B612-shelter/PCB_Copilot
 > 本文件按版本持续记录迭代内容，配合 GitHub 提交历史作为连续开发记录。
 
+## 2026-12-26 · v0.3.11 — 连接中心按钮统一为橙色「启动嘉立创 EDA」+「连接嘉立创」、同步板图归位板图页、打开工程改为系统文件选择框
+
+- **连接中心（`static/app.js` `renderConnect()`）**：把「启动 MCP 模式」改名为「连接嘉立创」（MCP 运行中显示「断开连接」），与「启动嘉立创 EDA」一起改为橙色 `.btn.primary` 高亮，「写入开关」仍为灰色 `.btn.ghost`；移除连接页的大号「同步板图」主按钮，以及会话行的「同步 / 连接并同步」按钮，会话已连接时只显示「已连接」徽标与「连接 / 打开」；本地工程列表按钮由「打开并同步」改为「打开」；空状态与底部提示同步改为「连接页只负责启动 / 连接，同步请到板图工作区点『同步板图』」。
+- **连接行为**：`attachSession()` 不再自动调用 `syncBoard()` 或跳转板图，只挂接会话并提示「已连接嘉立创会话，请到板图工作区点击『同步板图』更新板图。」；`launchJlc()` / `toggleMcp()` 的 toast 文案同步改为「连接嘉立创 / 断开嘉立创」语义。板图工作区顶部原有「同步板图」按钮保持不变；总览右上快捷同步入口保留。
+- **系统文件选择框（新增 `core/pick_project.py`、`core/server.py`）**：新增 `AppContext.pick_project_file(initial)` 与 `POST /api/jlc/pick-project`；弹窗经由子进程运行 tkinter 原生文件对话框（标题「选择嘉立创 EDA 工程文件」，过滤 `.eprj3 / .eprj2 / .epro2 / .eprj` + 所有文件，置顶），服务由 `pythonw.exe` 启动时自动改用同目录 `python.exe` 并加 `CREATE_NO_WINDOW` 避免黑窗；对话框 stdout 输出单行 JSON `{"ok": true, "path": "..."}`，取消时路径为空字符串。
+- **打开工程弹窗（`renderProjectsModal()` / `openProjectPicker()` / `pickProjectFile()`）**：移除手输路径输入框 `#manualProjectPath` 与「打开」按钮，替换为橙色「选择工程文件…」按钮 `#btnPickProject` + 单行提示「从电脑选择 .eprj3 工程文件，不用手输路径」；选择中按钮显示「正在选择…」并禁用关闭 / 列表按钮，取消后恢复弹窗且不报错，选中后直接调用 `openProjectFromPath()` 打开、挂接并载入板图；总览「打开本地工程 / 打开工程」、板图左栏「当前板图 → 切换」共用此弹窗。
+- **实测**：`node --check static/app.js` 与 `py_compile` 通过；`core/pick_project.py` 独立测试与 `POST /api/jlc/pick-project` HTTP 测试都正确返回 `C:/Users/Administrator/AppData/Local/Temp/pick_test.eprj3`；页面 DOM 断言连接中心 `.cc-actions` 按钮为「启动嘉立创 EDA（btn primary）/ 连接嘉立创（btn primary）/ 写入开关（btn ghost）」，`#connectContent [data-action="sync-board"]` 数量为 0；板图页 `#btnSyncBoard` 仍为「同步板图」；CDP 点击弹窗「选择工程文件…」后按钮变「正在选择…」且弹窗按钮禁用，按 ESC 取消系统对话框后 1.6s 恢复「选择工程文件…」、弹窗保留、无错误 toast、控制台无异常；1600×1000 截图确认提示单行显示。`APP_VERSION` 升至 `0.3.11`，`README.md` 同步更新。
+
 ## 2026-12-25 · v0.3.10 — 补全 Sync 实心填充铜皮（Fill），P1 端子下方 GND / +3.3V 两块铜皮完整还原
 
 - **问题**：v0.3.8/v0.3.9 只采集了 `pcb_PrimitivePour`（覆铜边框）+ `pcb_PrimitivePoured`（铺铜填充），漏掉了嘉立创把部分铜皮保存为 `pcb_PrimitiveFill`（实心填充）的图元；`MP4560-DCDC模块_copy` 上 P1 接线端子 1 脚（+3.3V）下方的 `e2694` +3.3V 铜皮、VIN / `$1N813` 等 6 块实心铜皮均未同步，导致 P1 下方少了一块铜皮；同时 v0.3.9 新画的连接器不透明深色外壳进一步遮住了已有铜区。
