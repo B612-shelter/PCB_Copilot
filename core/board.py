@@ -1071,6 +1071,9 @@ def normalize_jlc_raw(
         snap["notes"].append(f"走线数量较多，仅同步前 {len(tracks)} 段用于绘制与统计。")
     if pours and not any(p.get("poured") for p in pours):
         snap["notes"].append("已读取到铺铜边框，但未读取到实际铺铜填充（可能尚未铺铜或未重建覆铜）。")
+    if raw.get("empty"):
+        snap["empty"] = True
+        snap["notes"].append("这块 PCB 目前是空白板（新建工程默认状态）；在嘉立创中放置器件或走线后点击「同步板图」即可更新。")
     return finalize_snapshot(snap)
 
 

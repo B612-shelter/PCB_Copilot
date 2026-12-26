@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sqlite3
 from pathlib import Path
 from typing import Any, Callable
@@ -253,66 +254,159 @@ def empty_schematic(sheet: dict[str, Any] | None = None, note: str = "", source:
 # V3 原理图（.esch2 / 新 .eprj2）
 # ---------------------------------------------------------------------------
 class _V3Symbol:
+    """V3 SYMBOL 文档：按 partId 分组保存图形、引脚、模板属性和文字。"""
+
     def __init__(self, doc: dict[str, Any]) -> None:
         self.doc = doc
-        self.bbox: list[float] | None = None
-        self.rects: list[dict[str, Any]] = []
-        self.polys: list[dict[str, Any]] = []
-        self.circles: list[dict[str, Any]] = []
-        self.arcs: list[dict[str, Any]] = []
-        self.pins: list[dict[str, Any]] = []
+        self.title = str(_doc_meta(doc).get("title") or "")
+        self.parts: dict[str, dict[str, Any]] = {}
         self._parse()
 
+    def _slot(self, part_id: Any) -> dict[str, Any]:
+        key = str(part_id or "")
+        slot = self.parts.get(key)
+        if slot is None:
+            slot = {
+                "bbox": None, "rects": [], "polys": [], "circles": [], "arcs": [],
+                "pins": [], "attrs": [], "texts": [],
+            }
+            self.parts[key] = slot
+        return slot
+
     def _parse(self) -> None:
-        for _oid, d in _doc_items(self.doc, "PART"):
+        for oid, d in _doc_items(self.doc, "PART"):
             bb = d.get("BBOX")
             if isinstance(bb, list) and len(bb) >= 4:
-                self.bbox = [_f(bb[0]), _f(bb[1]), _f(bb[2]), _f(bb[3])]
+                self._slot(d.get("partId") or oid)["bbox"] = [
+                    _f(bb[0]), _f(bb[1]), _f(bb[2]), _f(bb[3]),
+                ]
         for _oid, d in _doc_items(self.doc, "RECT"):
             if "dotX1" in d or "x" in d:
-                self.rects.append({
-                    "x1": _f(d.get("dotX1", d.get("x"))), "y1": _f(d.get("dotY1", d.get("y"))),
-                    "x2": _f(d.get("dotX2", _f(d.get("x")) + _f(d.get("width")))), "y2": _f(d.get("dotY2", _f(d.get("y")) + _f(d.get("height")))),
+                self._slot(d.get("partId"))["rects"].append({
+                    "x1": _f(d.get("dotX1", d.get("x"))),
+                    "y1": _f(d.get("dotY1", d.get("y"))),
+                    "x2": _f(d.get("dotX2", _f(d.get("x")) + _f(d.get("width")))),
+                    "y2": _f(d.get("dotY2", _f(d.get("y")) + _f(d.get("height")))),
                     "radius": _f(d.get("radiusX", 0)),
                 })
         for _oid, d in _doc_items(self.doc, "POLY"):
             pts = _flat_to_pairs(d.get("points"))
             if pts:
-                self.polys.append({"points": pts, "closed": bool(d.get("closed"))})
+                self._slot(d.get("partId"))["polys"].append({
+                    "points": pts,
+                    "closed": bool(d.get("closed")),
+                })
         for _oid, d in _doc_items(self.doc, "CIRCLE"):
-            self.circles.append({"cx": _f(d.get("centerX", d.get("cx"))), "cy": _f(d.get("centerY", d.get("cy"))), "r": _f(d.get("radius", d.get("r")))})
+            self._slot(d.get("partId"))["circles"].append({
+                "cx": _f(d.get("centerX", d.get("cx"))),
+                "cy": _f(d.get("centerY", d.get("cy"))),
+                "r": _f(d.get("radius", d.get("r"))),
+            })
         for _oid, d in _doc_items(self.doc, "ARC"):
-            self.arcs.append({
+            self._slot(d.get("partId"))["arcs"].append({
                 "sx": _f(d.get("startX")), "sy": _f(d.get("startY")),
-                "rx": _f(d.get("referX", d.get("startX"))), "ry": _f(d.get("referY", d.get("startY"))),
+                "rx": _f(d.get("referX", d.get("startX"))),
+                "ry": _f(d.get("referY", d.get("startY"))),
                 "ex": _f(d.get("endX")), "ey": _f(d.get("endY")),
             })
-        for _oid, d in _doc_items(self.doc, "PIN"):
+
+        pin_by_oid: dict[str, dict[str, Any]] = {}
+        for oid, d in _doc_items(self.doc, "PIN"):
             if d.get("display") is False:
                 continue
-            self.pins.append({
+            pin = {
+                "oid": oid,
                 "x": _f(d.get("x")), "y": _f(d.get("y")),
                 "len": _f(d.get("length")), "rot": _f(d.get("rotation")),
-                "number": str(d.get("number") or ""),
-                "name": str(d.get("name") or ""),
+                "number": "", "name": "", "attrs": {},
+            }
+            self._slot(d.get("partId"))["pins"].append(pin)
+            pin_by_oid[oid] = pin
+
+        for oid, d in _doc_items(self.doc, "ATTR"):
+            parent = str(d.get("parentId") or "")
+            if parent and parent in pin_by_oid:
+                pin_by_oid[parent]["attrs"][str(d.get("key") or "")] = d
+            elif not parent:
+                self._slot(d.get("partId"))["attrs"].append(d)
+
+        for _oid, d in _doc_items(self.doc, "TEXT"):
+            self._slot(d.get("partId"))["texts"].append({
+                "x": _f(d.get("x")), "y": _f(d.get("y")),
+                "value": str(d.get("value", d.get("content", d.get("text"))) or ""),
+                "rotation": _f(d.get("rotation")),
+                "fontSize": _f(d.get("fontSize"), 0.0),
+                "align": str(d.get("align") or "LEFT_BOTTOM"),
+                "color": str(d.get("color") or ""),
             })
 
-    def bbox_or_none(self) -> list[float] | None:
-        if self.bbox and (self.bbox[2] > self.bbox[0] or self.bbox[3] > self.bbox[1]):
-            return list(self.bbox)
+        for slot in self.parts.values():
+            for pin in slot["pins"]:
+                pin["name"] = str((pin["attrs"].get("Pin Name") or {}).get("value") or "")
+                pin["number"] = str((pin["attrs"].get("Pin Number") or {}).get("value") or "")
+
+    def resolve(self, part_id: Any = "") -> dict[str, Any]:
+        pid = str(part_id or "")
+        if pid in self.parts:
+            return self.parts[pid]
+        filled = [s for s in self.parts.values() if s["pins"] or s["rects"] or s["polys"] or s["texts"] or s["attrs"]]
+        if len(filled) == 1:
+            return filled[0]
+        base = pid.rsplit(".", 1)[0] if "." in pid else pid
+        if base:
+            for key, slot in self.parts.items():
+                if key.rsplit(".", 1)[0] == base:
+                    return slot
+        if "" in self.parts:
+            return self.parts[""]
+        return filled[0] if filled else {"bbox": None, "rects": [], "polys": [], "circles": [], "arcs": [], "pins": [], "attrs": [], "texts": []}
+
+    def bbox_or_none(self, slot: dict[str, Any] | None = None) -> list[float] | None:
+        slots = [slot] if slot is not None else list(self.parts.values())
+        for s in slots:
+            bb = s.get("bbox")
+            if bb and (bb[2] > bb[0] or bb[3] > bb[1]):
+                return list(bb)
         xs: list[float] = []
         ys: list[float] = []
-        for r in self.rects:
-            xs += [r["x1"], r["x2"]]
-            ys += [r["y1"], r["y2"]]
-        for p in self.polys:
-            xs += [q[0] for q in p["points"]]
-            ys += [q[1] for q in p["points"]]
-        for p in self.pins:
-            xs.append(p["x"]); ys.append(p["y"])
+        for s in slots:
+            for r in s["rects"]:
+                xs += [r["x1"], r["x2"]]; ys += [r["y1"], r["y2"]]
+            for p in s["polys"]:
+                xs += [q[0] for q in p["points"]]; ys += [q[1] for q in p["points"]]
+            for p in s["pins"]:
+                xs.append(p["x"]); ys.append(p["y"])
         if xs and ys:
             return [min(xs), min(ys), max(xs), max(ys)]
         return None
+
+
+def parse_live_v3_schematic(
+    page_source: str,
+    export_bytes: bytes | None,
+    *,
+    sheet: dict[str, Any],
+    meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """实时原理图：页面源码（DOCHEAD）+ 工程导出 .epro2 中的 SYMBOL/DEVICE 组合解析。"""
+    lib_docs: list[dict[str, Any]] = []
+    if export_bytes:
+        try:
+            import io
+            import zipfile
+
+            with zipfile.ZipFile(io.BytesIO(export_bytes)) as zf:
+                names = [n for n in zf.namelist() if n.lower().endswith(".epru")]
+                if names:
+                    export_text = zf.read(names[0]).decode("utf-8", "replace")
+                    lib_docs = _parse_v3_docs(export_text)
+        except Exception:
+            lib_docs = []
+    result = _parse_v3_schematic_page(
+        page_source, sheet=sheet, source="jlc", meta=meta, library_docs=lib_docs,
+    )
+    result["engine"] = "v3-export" if any(str(d.get("docType")) == "SYMBOL" for d in lib_docs) else "v3-source"
+    return result
 
 
 def _parse_v3_schematic_page(
@@ -321,22 +415,32 @@ def _parse_v3_schematic_page(
     sheet: dict[str, Any],
     source: str,
     meta: dict[str, Any] | None = None,
+    library_docs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     docs = _parse_v3_docs(text)
     if not docs:
         return empty_schematic(sheet, "这个原理图图页里没有解析到图形数据。", source)
+    meta = meta or {}
     by_type: dict[str, dict[str, dict[str, Any]]] = {}
-    for d in docs:
+    # 工程导出里的 SYMBOL / DEVICE / FOOTPRINT 先入表；实时页面源码里的文档同 UUID 时覆盖为最新
+    for d in list(library_docs or []) + docs:
         by_type.setdefault(d["docType"], {})[d["uuid"]] = d
-    page_doc = None
-    for d in docs:
-        if d["docType"] == "SCH_PAGE":
-            page_doc = d
-            break
+    page_doc = next((d for d in docs if d["docType"] == "SCH_PAGE"), None)
+    if page_doc is None:
+        page_doc = next(iter(by_type.get("SCH_PAGE", {}).values()), None)
     if page_doc is None:
         return empty_schematic(sheet, "这个图页不是较新的 V3 原理图格式，暂时无法渲染。", source)
 
     symbols = {u: _V3Symbol(d) for u, d in by_type.get("SYMBOL", {}).items()}
+    devices = by_type.get("DEVICE", {})
+    device_by_title: dict[str, dict[str, Any]] = {}
+    for _u, d in devices.items():
+        t = str(_doc_meta(d).get("title") or "").strip()
+        if t:
+            device_by_title[t] = d
+    footprint_titles: dict[str, str] = {}
+    for _u, d in by_type.get("FOOTPRINT", {}).items():
+        footprint_titles[_u] = str(_doc_meta(d).get("title") or "").strip()
 
     def local_to_world(lx: float, ly: float, cx: float, cy: float, rot: float, mirror: bool) -> tuple[float, float]:
         if mirror:
@@ -344,26 +448,161 @@ def _parse_v3_schematic_page(
         rx, ry = _rotate(lx, ly, rot)
         return cx + rx, cy + ry
 
+    def map_align(align: Any, mirror: bool = False) -> str:
+        a = str(align or "LEFT_BOTTOM")
+        if mirror:
+            if a.startswith("LEFT"):
+                a = "RIGHT" + a[4:]
+            elif a.startswith("RIGHT"):
+                a = "LEFT" + a[5:]
+        return a
+
     shapes: list[dict[str, Any]] = []
     pins: list[dict[str, Any]] = []
     texts: list[dict[str, Any]] = []
     components: list[dict[str, Any]] = []
     wires: list[list[float]] = []
 
-    # 图框尺寸（明细栏/边框属性在 page ATTR 里，parentId 为图框元件）
     page_attrs_by_parent: dict[str, dict[str, dict[str, Any]]] = {}
     for _oid, d in _doc_items(page_doc, "ATTR"):
         pid = str(d.get("parentId") or "")
         key = str(d.get("key") or "")
         if pid and key:
             page_attrs_by_parent.setdefault(pid, {})[key] = d
-    frame_info = next((a for a in page_attrs_by_parent.values() if "Width" in a and "Height" in a), None)
     frame: dict[str, Any] | None = None
-    if frame_info:
-        fw = _f(frame_info["Width"].get("value"), 0.0)
-        fh = _f(frame_info["Height"].get("value"), 0.0)
-        if fw > 0 and fh > 0:
-            frame = {"x1": 0.0, "y1": -fh, "x2": fw, "y2": 0.0, "width": fw, "height": fh}
+    frame_rendered = False
+
+    def resolve_attr_value(key: str, ad: dict[str, Any], dev_attrs: dict[str, Any]) -> str:
+        raw = ad.get("value")
+        val = "" if raw is None else str(raw).strip()
+        if not val:
+            if key == "Footprint":
+                fp = str(dev_attrs.get("Footprint") or "").strip()
+                val = footprint_titles.get(fp) or str(dev_attrs.get("Supplier Footprint") or "").strip()
+            else:
+                dv = dev_attrs.get(key)
+                if dv is not None and not isinstance(dv, (dict, list)):
+                    val = str(dv).strip()
+        if "{" in val and "}" in val:
+            def repl(m: re.Match[str]) -> str:
+                return str(dev_attrs.get(m.group(1)) or "")
+            try:
+                val = re.sub(r"\{([^{}]+)\}", repl, val).strip()
+            except Exception:
+                pass
+        return val
+
+    def emit_symbol(
+        sym: _V3Symbol,
+        part_id: Any,
+        cx: float, cy: float, rot: float, mirror: bool,
+        *,
+        stroke: str, fill: str | None, shape_width: float,
+        pin_color: str, pin_width: float,
+        pin_name_color: str, pin_num_color: str,
+        include_pin_text: bool,
+        template_text_color: str, template_text_kind: str,
+    ) -> tuple[list[float], list[dict[str, Any]], dict[str, Any]]:
+        slot = sym.resolve(part_id)
+        minx = miny = float("inf")
+        maxx = maxy = float("-inf")
+
+        def add_pt(x: float, y: float) -> None:
+            nonlocal minx, miny, maxx, maxy
+            minx = min(minx, x); maxx = max(maxx, x)
+            miny = min(miny, y); maxy = max(maxy, y)
+
+        for r in slot["rects"]:
+            a = local_to_world(r["x1"], r["y1"], cx, cy, rot, mirror)
+            b = local_to_world(r["x2"], r["y2"], cx, cy, rot, mirror)
+            x1, x2 = min(a[0], b[0]), max(a[0], b[0])
+            y1, y2 = min(a[1], b[1]), max(a[1], b[1])
+            shapes.append({"type": "rect", "x1": x1, "y1": y1, "x2": x2, "y2": y2, "stroke": stroke, "width": shape_width, "fill": fill})
+            add_pt(x1, y1); add_pt(x2, y2)
+        for p in slot["polys"]:
+            pts = [local_to_world(x, y, cx, cy, rot, mirror) for x, y in p["points"]]
+            if len(pts) < 2:
+                continue
+            shapes.append({"type": "poly", "points": [[x, y] for x, y in pts], "closed": bool(p["closed"]), "stroke": stroke, "width": shape_width, "fill": fill})
+            for x, y in pts:
+                add_pt(x, y)
+        for cir in slot["circles"]:
+            x, y = local_to_world(cir["cx"], cir["cy"], cx, cy, rot, mirror)
+            r = abs(cir["r"])
+            shapes.append({"type": "circle", "cx": x, "cy": y, "r": r, "stroke": stroke, "width": shape_width, "fill": fill})
+            add_pt(x - r, y - r); add_pt(x + r, y + r)
+        for arc in slot["arcs"]:
+            pts = _arc_points(arc["sx"], arc["sy"], arc["rx"], arc["ry"], arc["ex"], arc["ey"])
+            pts = [local_to_world(x, y, cx, cy, rot, mirror) for x, y in pts]
+            shapes.append({"type": "poly", "points": [[x, y] for x, y in pts], "closed": False, "stroke": stroke, "width": shape_width, "fill": fill})
+            for x, y in pts:
+                add_pt(x, y)
+
+        out_pins: list[dict[str, Any]] = []
+        for pin in slot["pins"]:
+            a = local_to_world(pin["x"], pin["y"], cx, cy, rot, mirror)
+            rad = math.radians(pin["rot"])
+            ex, ey = pin["x"] + pin["len"] * math.cos(rad), pin["y"] + pin["len"] * math.sin(rad)
+            b = local_to_world(ex, ey, cx, cy, rot, mirror)
+            out_pins.append({"x": a[0], "y": a[1], "x2": b[0], "y2": b[1], "number": pin.get("number", ""), "name": pin.get("name", "")})
+            add_pt(a[0], a[1]); add_pt(b[0], b[1])
+            if include_pin_text:
+                for key, kind, size, color in (
+                    ("Pin Number", "pin", 6.2, pin_num_color),
+                    ("Pin Name", "pin", 7.2, pin_name_color),
+                ):
+                    ad = pin["attrs"].get(key)
+                    if not ad or not _truthy_visible(ad.get("valueVisible")):
+                        continue
+                    val = str(ad.get("value") or "").strip()
+                    if not val or ad.get("x") is None or ad.get("y") is None:
+                        continue
+                    tx, ty = local_to_world(_f(ad.get("x")), _f(ad.get("y")), cx, cy, rot, mirror)
+                    trot = (_f(ad.get("rotation")) + rot) % 360
+                    texts.append({
+                        "x": tx, "y": ty, "text": val, "size": _f(ad.get("fontSize"), 0.0) or size,
+                        "rotation": trot, "color": color,
+                        "align": map_align(ad.get("align") or "LEFT_BOTTOM", mirror), "kind": kind,
+                    })
+
+        for st in slot["texts"]:
+            val = str(st.get("value") or "").strip()
+            if not val or st.get("x") is None or st.get("y") is None:
+                continue
+            tx, ty = local_to_world(_f(st.get("x")), _f(st.get("y")), cx, cy, rot, mirror)
+            texts.append({
+                "x": tx, "y": ty, "text": val,
+                "size": _f(st.get("fontSize"), 0.0) or 8.0,
+                "rotation": (_f(st.get("rotation")) + rot) % 360,
+                "color": st.get("color") or template_text_color,
+                "align": map_align(st.get("align") or "LEFT_BOTTOM", mirror),
+                "kind": template_text_kind,
+            })
+
+        bb = sym.bbox_or_none(slot)
+        if bb:
+            for bx, by in ((bb[0], -bb[1]), (bb[2], -bb[3]), (bb[0], -bb[3]), (bb[2], -bb[1])):
+                p = local_to_world(bx, by, cx, cy, rot, mirror)
+                add_pt(p[0], p[1])
+        if not (minx < maxx and miny < maxy):
+            minx, miny, maxx, maxy = cx - 12, cy - 8, cx + 12, cy + 8
+        return [minx, miny, maxx, maxy], out_pins, slot
+
+    def emit_page_shapes() -> None:
+        for _oid, d in _doc_items(page_doc, "RECT"):
+            if "dotX1" in d or "x" in d:
+                x1 = _f(d.get("dotX1", d.get("x"))); y1 = _f(d.get("dotY1", d.get("y")))
+                x2 = _f(d.get("dotX2", _f(d.get("x")) + _f(d.get("width")))); y2 = _f(d.get("dotY2", _f(d.get("y")) + _f(d.get("height"))))
+                shapes.append({"type": "rect", "x1": min(x1, x2), "y1": min(y1, y2), "x2": max(x1, x2), "y2": max(y1, y2), "stroke": "#a9bdd9", "width": 1.3, "fill": None})
+        for _oid, d in _doc_items(page_doc, "POLY"):
+            pts = _flat_to_pairs(d.get("points"))
+            if len(pts) >= 2:
+                shapes.append({"type": "poly", "points": [[x, y] for x, y in pts], "closed": bool(d.get("closed")), "stroke": "#a9bdd9", "width": 1.3, "fill": None})
+        for _oid, d in _doc_items(page_doc, "CIRCLE"):
+            shapes.append({"type": "circle", "cx": _f(d.get("centerX", d.get("cx"))), "cy": _f(d.get("centerY", d.get("cy"))), "r": abs(_f(d.get("radius", d.get("r")))), "stroke": "#a9bdd9", "width": 1.3, "fill": None})
+        for _oid, d in _doc_items(page_doc, "ARC"):
+            pts = _arc_points(_f(d.get("startX")), _f(d.get("startY")), _f(d.get("referX", d.get("startX"))), _f(d.get("referY", d.get("startY"))), _f(d.get("endX")), _f(d.get("endY")))
+            shapes.append({"type": "poly", "points": [[x, y] for x, y in pts], "closed": False, "stroke": "#a9bdd9", "width": 1.3, "fill": None})
 
     # 图页元件
     for cid, c in _doc_items(page_doc, "COMPONENT"):
@@ -371,73 +610,103 @@ def _parse_v3_schematic_page(
         rot = _f(c.get("rotation"))
         mirror = bool(c.get("isMirror"))
         cattrs = page_attrs_by_parent.get(cid, {})
-        attr_val = lambda k: str((cattrs.get(k) or {}).get("value") or "").strip()
-
-        # 跳过 A4 图纸框（Drawing-Symbol_A4）：绘制简单边框即可，避免把整张图框当成器件
-        dev_name = str(c.get("attrs", {}).get("DeviceName") or "") if isinstance(c.get("attrs"), dict) else ""
-        sym_id = attr_val("Symbol")
+        part_id = str(c.get("partId") or "")
+        dev_id = str((cattrs.get("Device") or {}).get("value") or "").strip()
+        dev_doc = devices.get(dev_id)
+        if dev_doc is None and part_id:
+            base = part_id.rsplit(".", 1)[0] if "." in part_id else part_id
+            dev_doc = device_by_title.get(part_id) or device_by_title.get(base)
+        dev_attrs = _doc_meta(dev_doc).get("attributes") if dev_doc else {}
+        if not isinstance(dev_attrs, dict):
+            dev_attrs = {}
+        dev_title = str(_doc_meta(dev_doc).get("title") or "") if dev_doc else ""
+        sym_id = str((cattrs.get("Symbol") or {}).get("value") or "").strip()
+        if sym_id not in symbols:
+            dsid = dev_attrs.get("Symbol")
+            sym_id = str(dsid) if dsid in symbols else ""
         sym = symbols.get(sym_id)
-        is_frame = "Drawing-Symbol" in dev_name or (sym is None and "Width" in cattrs and "Height" in cattrs)
+
+        is_frame = (
+            "sheet-symbol" in dev_title.lower()
+            or "drawing-symbol" in dev_title.lower()
+            or ("Page Size" in cattrs and "Company" in cattrs)
+        )
         if is_frame:
-            if frame_info is None and "Width" in cattrs and "Height" in cattrs:
-                fw = _f(cattrs["Width"].get("value"), 0.0)
-                fh = _f(cattrs["Height"].get("value"), 0.0)
+            if sym is not None:
+                fb, _fp, fslot = emit_symbol(
+                    sym, part_id, cx, cy, rot, mirror,
+                    stroke="rgba(120, 145, 180, 0.36)", fill=None, shape_width=1.0,
+                    pin_color="#8ea4c2", pin_width=1.0,
+                    pin_name_color="#8ea4c2", pin_num_color="#8ea4c2",
+                    include_pin_text=False,
+                    template_text_color="#7389a7", template_text_kind="frame",
+                )
+                frame = {"x1": fb[0], "y1": fb[1], "x2": fb[2], "y2": fb[3], "width": fb[2] - fb[0], "height": fb[3] - fb[1], "rendered": True}
+                frame_rendered = True
+                project_name = str(meta.get("project_name") or sheet.get("project_name") or "")
+                page_count = int(_f(meta.get("page_count"), 1.0) or 1)
+                page_no = int(_f(sheet.get("index"), 0.0) + 1) if sheet.get("index") is not None else 1
+                for ad in fslot["attrs"]:
+                    if not _truthy_visible(ad.get("valueVisible")):
+                        continue
+                    key = str(ad.get("key") or "")
+                    if not key or ad.get("x") is None or ad.get("y") is None:
+                        continue
+                    val = str((cattrs.get(key) or {}).get("value") or "").strip()
+                    if not val:
+                        val = str(dev_attrs.get(key) or "").strip()
+                    if not val:
+                        if key == "@Project Name":
+                            val = project_name
+                        elif key == "@Page Name":
+                            val = str(sheet.get("title") or sheet.get("name") or "")
+                        elif key == "@Schematic Name":
+                            val = str(sheet.get("schematic_name") or "")
+                        elif key == "@Page No":
+                            val = str(page_no)
+                        elif key == "@Page Count":
+                            val = str(page_count)
+                        elif key == "@Board Name":
+                            val = str(sheet.get("board") or "")
+                    if not val:
+                        continue
+                    tx, ty = local_to_world(_f(ad.get("x")), _f(ad.get("y")), cx, cy, rot, mirror)
+                    texts.append({
+                        "x": tx, "y": ty, "text": val,
+                        "size": _f(ad.get("fontSize"), 0.0) or 10.0,
+                        "rotation": (_f(ad.get("rotation")) + rot) % 360,
+                        "color": "#8ea2bf", "align": map_align(ad.get("align") or "LEFT_MIDDLE", mirror),
+                        "kind": "frame",
+                    })
+            else:
+                fw = _f((cattrs.get("Width") or {}).get("value"), 0.0)
+                fh = _f((cattrs.get("Height") or {}).get("value"), 0.0)
                 if fw > 0 and fh > 0:
-                    frame = {"x1": 0.0, "y1": -fh, "x2": fw, "y2": 0.0, "width": fw, "height": fh}
+                    frame = {"x1": 0.0, "y1": -fh, "x2": fw, "y2": 0.0, "width": fw, "height": fh, "rendered": False}
             continue
 
-        designator = attr_val("Designator")
-        comp_name = attr_val("Name") or attr_val("Value") or attr_val("Part Number")
         if sym is None:
-            # 找不到符号库时退化成一个占位框，仍保留位号/名称
             w, h = 30.0, 20.0
             x1, y1 = cx - w / 2, cy - h / 2
             x2, y2 = cx + w / 2, cy + h / 2
             shapes.append({"type": "rect", "x1": x1, "y1": y1, "x2": x2, "y2": y2, "stroke": "#7f8b9c", "width": 1.2, "fill": "rgba(127,139,156,0.08)"})
             comp_bbox = [x1, y1, x2, y2]
+            slot = None
         else:
-            minx = miny = float("inf")
-            maxx = maxy = float("-inf")
-            for r in sym.rects:
-                a = local_to_world(r["x1"], r["y1"], cx, cy, rot, mirror)
-                b = local_to_world(r["x2"], r["y2"], cx, cy, rot, mirror)
-                x1, y1 = min(a[0], b[0]), min(a[1], b[1])
-                x2, y2 = max(a[0], b[0]), max(a[1], b[1])
-                shapes.append({"type": "rect", "x1": x1, "y1": y1, "x2": x2, "y2": y2, "stroke": "#9fb0c7", "width": 1.4, "fill": None})
-                minx, miny, maxx, maxy = min(minx, x1), min(miny, y1), max(maxx, x2), max(maxy, y2)
-            for p in sym.polys:
-                pts = [local_to_world(x, y, cx, cy, rot, mirror) for x, y in p["points"]]
-                shapes.append({"type": "poly", "points": [[x, y] for x, y in pts], "closed": p["closed"], "stroke": "#9fb0c7", "width": 1.4, "fill": None})
-                for x, y in pts:
-                    minx, miny, maxx, maxy = min(minx, x), min(miny, y), max(maxx, x), max(maxy, y)
-            for cir in sym.circles:
-                x, y = local_to_world(cir["cx"], cir["cy"], cx, cy, rot, mirror)
-                r = abs(cir["r"])
-                shapes.append({"type": "circle", "cx": x, "cy": y, "r": r, "stroke": "#9fb0c7", "width": 1.4, "fill": None})
-                minx, miny, maxx, maxy = min(minx, x - r), min(miny, y - r), max(maxx, x + r), max(maxy, y + r)
-            for arc in sym.arcs:
-                pts = _arc_points(arc["sx"], arc["sy"], arc["rx"], arc["ry"], arc["ex"], arc["ey"])
-                pts = [local_to_world(x, y, cx, cy, rot, mirror) for x, y in pts]
-                shapes.append({"type": "poly", "points": [[x, y] for x, y in pts], "closed": False, "stroke": "#9fb0c7", "width": 1.4, "fill": None})
-                for x, y in pts:
-                    minx, miny, maxx, maxy = min(minx, x), min(miny, y), max(maxx, x), max(maxy, y)
-            for p in sym.pins:
-                a = local_to_world(p["x"], p["y"], cx, cy, rot, mirror)
-                rad = math.radians(p["rot"])
-                ex, ey = p["x"] + p["len"] * math.cos(rad), p["y"] + p["len"] * math.sin(rad)
-                b = local_to_world(ex, ey, cx, cy, rot, mirror)
-                pins.append({"x": a[0], "y": a[1], "x2": b[0], "y2": b[1], "number": p["number"], "name": p["name"]})
-                minx, miny, maxx, maxy = min(minx, a[0], b[0]), min(miny, a[1], b[1]), max(maxx, a[0], b[0]), max(maxy, a[1], b[1])
-            bb = sym.bbox_or_none()
-            if bb:
-                p1 = local_to_world(bb[0], bb[1], cx, cy, rot, mirror)
-                p2 = local_to_world(bb[2], bb[3], cx, cy, rot, mirror)
-                minx, miny = min(minx, p1[0], p2[0]), min(miny, p1[1], p2[1])
-                maxx, maxy = max(maxx, p1[0], p2[0]), max(maxy, p1[1], p2[1])
-            if not (minx < maxx and miny < maxy):
-                minx, miny, maxx, maxy = cx - 12, cy - 8, cx + 12, cy + 8
-            comp_bbox = [minx, miny, maxx, maxy]
+            comp_bbox, cpins, slot = emit_symbol(
+                sym, part_id, cx, cy, rot, mirror,
+                stroke="#a9bdd9", fill=None, shape_width=1.4,
+                pin_color="#d8a56d", pin_width=1.4,
+                pin_name_color="#dfb98c", pin_num_color="#96abc7",
+                include_pin_text=True,
+                template_text_color="#a9b8cc", template_text_kind="attr",
+            )
+            pins.extend(cpins)
 
+        designator = str((cattrs.get("Designator") or {}).get("value") or "").strip()
+        comp_name = resolve_attr_value("Value", cattrs.get("Value") or {}, dev_attrs)
+        if not comp_name:
+            comp_name = resolve_attr_value("Name", cattrs.get("Name") or {"value": dev_title}, dev_attrs) or dev_title
         components.append({
             "id": cid,
             "designator": designator,
@@ -447,60 +716,102 @@ def _parse_v3_schematic_page(
             "bbox": comp_bbox,
         })
 
-        # 元件可见属性文字（位号 / 名称 / 值）
-        for key, kind in (("Designator", "ref"), ("Name", "value"), ("Value", "value")):
-            ad = cattrs.get(key)
-            if not ad:
-                continue
-            val = str(ad.get("value") or "").strip()
-            if not val:
-                continue
-            if ad.get("valueVisible") is False or ad.get("keyVisible") is None and ad.get("valueVisible") is None:
-                # 没有可见标记时，如果有明确坐标就画；否则跳过
-                if ad.get("x") is None:
+        # 元件可见属性文字（位号 / 数值 / 封装 / 厂商料号等）
+        tpl_attrs: dict[str, dict[str, Any]] = {}
+        if slot is not None:
+            for ad in slot["attrs"]:
+                key = str(ad.get("key") or "")
+                if key and key not in tpl_attrs:
+                    tpl_attrs[key] = ad
+        skip_keys = {"Symbol", "Device", "Reuse Block", "Group ID", "Channel ID", "Unique ID", "Footprint"}
+        for key, ad in cattrs.items():
+            if key in skip_keys:
+                # 封装在嘉立创默认隐藏；只有明确 valueVisible 为真时才显示（用封装名而不是 UUID）
+                if key != "Footprint" or not _truthy_visible(ad.get("valueVisible")):
                     continue
+            if not _truthy_visible(ad.get("valueVisible")):
+                continue
+            val = resolve_attr_value(key, ad, dev_attrs)
+            if not val or val.startswith("={") or val == "[]":
+                continue
+            tpl = tpl_attrs.get(key)
             tx, ty = ad.get("x"), ad.get("y")
+            from_tpl = False
             if tx is None or ty is None:
-                tx = (comp_bbox[0] + comp_bbox[2]) / 2
-                ty = comp_bbox[1] - 3 if kind == "ref" else comp_bbox[3] + 8
+                if tpl and tpl.get("x") is not None and tpl.get("y") is not None:
+                    tx, ty = tpl.get("x"), tpl.get("y")
+                    from_tpl = True
+                else:
+                    midx = (comp_bbox[0] + comp_bbox[2]) / 2
+                    if key == "Designator":
+                        tx, ty = midx, comp_bbox[1] - 3
+                    elif key in ("Value", "Name"):
+                        tx, ty = midx, comp_bbox[3] + 8
+                    else:
+                        continue
+            if from_tpl and sym is not None:
+                wx, wy = local_to_world(_f(tx), _f(ty), cx, cy, rot, mirror)
+                trot = (_f(ad.get("rotation"), _f(tpl.get("rotation"), 0.0)) + rot) % 360
+                talign = map_align(ad.get("align") or tpl.get("align") or "CENTER_MIDDLE", mirror)
+            else:
+                wx, wy = _f(tx), _f(ty)
+                trot = _f(ad.get("rotation"), _f(tpl.get("rotation"), 0.0) if tpl else 0.0)
+                talign = str(ad.get("align") or (tpl.get("align") if tpl else "") or "LEFT_BOTTOM")
+            fsize = _f(ad.get("fontSize"), 0.0)
+            if fsize <= 0 and tpl:
+                fsize = _f(tpl.get("fontSize"), 0.0)
+            if fsize <= 0:
+                fsize = 8.6 if key in ("Designator", "Value", "Name") else 7.8
+            kind = "ref" if key == "Designator" else ("value" if key in ("Value", "Name") else "attr")
+            color = "#e9f2fe" if kind == "ref" else ("#bac9de" if kind == "value" else "#93a7c2")
+            if key == "Global Net Name":
+                kind = "net"
+                color = "#7dd3fc"
             texts.append({
-                "x": _f(tx), "y": _f(ty), "text": val,
-                "size": _f(ad.get("fontSize"), 8.0) or 8.0,
-                "rotation": _f(ad.get("rotation"), 0.0),
-                "color": "#e5edf7" if kind == "ref" else "#a9b8cc",
-                "align": str(ad.get("align") or "CENTER_MIDDLE"),
-                "kind": kind,
+                "x": wx, "y": wy, "text": val, "size": fsize,
+                "rotation": trot, "color": color, "align": talign, "kind": kind,
             })
 
-    # 导线和网络标签：LINE.lineGroup -> WIRE id
+    emit_page_shapes()
+
+    # 导线：LINE.lineGroup -> WIRE id
     wire_ids = {oid for oid, _d in _doc_items(page_doc, "WIRE")}
     for _oid, d in _doc_items(page_doc, "LINE"):
-        group = str(d.get("lineGroup") or "")
-        if group and (group in wire_ids or True):
-            wires.append([_f(d.get("startX")), _f(d.get("startY")), _f(d.get("endX")), _f(d.get("endY"))])
-    # 非导线图元 LINE（没有 lineGroup）也按走线画（部分图页装饰线）
+        if d.get("startX") is None or d.get("endX") is None:
+            continue
+        wires.append([_f(d.get("startX")), _f(d.get("startY")), _f(d.get("endX")), _f(d.get("endY"))])
     # 网络标签
     for _oid, d in _doc_items(page_doc, "ATTR"):
         pid = str(d.get("parentId") or "")
         key = str(d.get("key") or "")
         val = str(d.get("value") or "").strip()
-        if pid in wire_ids and key == "NET" and val:
+        if pid in wire_ids and key == "NET" and val and _truthy_visible(d.get("valueVisible")) and d.get("x") is not None and d.get("y") is not None:
             texts.append({
                 "x": _f(d.get("x")), "y": _f(d.get("y")), "text": val,
                 "size": 7.5, "rotation": _f(d.get("rotation"), 0.0),
                 "color": "#7dd3fc", "align": "LEFT_MIDDLE", "kind": "net",
             })
 
-    # 独立文字
+    # 独立文字（真正文本在 value 字段，兼容 content/text）
     for _oid, d in _doc_items(page_doc, "TEXT"):
-        val = str(d.get("content") or d.get("text") or "").strip()
+        val = str(d.get("value", d.get("content", d.get("text"))) or "").strip()
         if val:
             texts.append({
                 "x": _f(d.get("x")), "y": _f(d.get("y")), "text": val,
                 "size": _f(d.get("fontSize"), 8.0) or 8.0,
                 "rotation": _f(d.get("rotation"), 0.0),
-                "color": "#cbd5e1", "kind": "text",
+                "color": str(d.get("color") or "#cbd5e1"),
+                "align": str(d.get("align") or "LEFT_BOTTOM"), "kind": "text",
             })
+
+    if frame is None and not frame_rendered:
+        # 兼容没有图框符号的离线图页：按页面 ATTR 宽高补一个简单图框
+        frame_info = next((a for a in page_attrs_by_parent.values() if "Width" in a and "Height" in a), None)
+        if frame_info:
+            fw = _f(frame_info["Width"].get("value"), 0.0)
+            fh = _f(frame_info["Height"].get("value"), 0.0)
+            if fw > 0 and fh > 0:
+                frame = {"x1": 0.0, "y1": -fh, "x2": fw, "y2": 0.0, "width": fw, "height": fh}
 
     note = ""
     if not components and not wires:

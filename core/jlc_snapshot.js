@@ -50,9 +50,8 @@ const arcs = await safe(() => eda.pcb_PrimitiveArc.getAll(), []);
 const nets = await safe(() => eda.pcb_Net.getAllNets(), []);
 const drc = await safe(() => eda.pcb_Drc.getDrcResult(), null);
 
-if (!comps.length && !pads.length && !lines.length && !vias.length) {
-  throw new Error('这块 PCB 还是空的，请先在画布中放置器件或走线后再同步。');
-}
+// 新建的空白工程也可能还没有任何器件/走线：不再抛错，返回空数组让工作台显示空白板图。
+const emptyBoard = !comps.length && !pads.length && !lines.length && !vias.length;
 
 const MAX_TRACKS = 15000;
 
@@ -178,6 +177,7 @@ const simplifyLayer = (l) => ({
 });
 
 return {
+  empty: emptyBoard,
   project: {
     uuid: project ? (project.uuid || '') : '',
     name: project ? (project.friendlyName || project.name || project.title || '未命名工程') : '未命名工程',

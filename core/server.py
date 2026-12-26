@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import copy
 import hashlib
 import json
@@ -44,6 +45,7 @@ from .schematic import (
     list_local_documents,
     load_local_sheet,
     normalize_live_schematic,
+    parse_live_v3_schematic,
 )
 from .config import (
     AI_HISTORY_FILE,
@@ -56,6 +58,7 @@ from .config import (
     CHANGES_FILE,
     DATA_DIR,
     EXPORT_DIR,
+    NEW_PROJECTS_DIR,
     PROVIDER_PRESETS,
     RUNTIME_FILE,
     STATIC_DIR,
@@ -346,6 +349,7 @@ class AppContext:
                 "sessions": alive,
                 "attached_session": attached,
                 "connected": bool(attached),
+                "new_project_dir": str(NEW_PROJECTS_DIR),
                 "sync_error": "",
                 "attached_matches_board": bool(
                     attached
@@ -780,8 +784,32 @@ class AppContext:
                 attached = dict(self.attached_session) if self.attached_session else None
             if not attached:
                 return empty_schematic(sheet, "连接嘉立创 EDA 专业版后，才会实时读取这张原理图（只读）。", "jlc")
+            sid = attached["session_id"]
+            page_id = str(sheet.get("uuid") or "")
+            # 首选：实时页面 DOCHEAD 源码 + 工程导出 .epro2 中的真实 SYMBOL/DEVICE 图形
             try:
-                raw = self.bridge.capture_schematic(attached["session_id"], str(sheet.get("uuid") or ""))
+                live = self.bridge.capture_live_schematic(sid, page_id)
+                source_txt = str(live.get("source") or "")
+                export_bytes = None
+                pf = live.get("project_file")
+                if isinstance(pf, dict) and pf.get("base64"):
+                    try:
+                        export_bytes = base64.b64decode(str(pf.get("base64") or ""))
+                    except Exception:
+                        export_bytes = None
+                if source_txt and export_bytes:
+                    meta = {
+                        "project_name": str(docs.get("project_name") or attached.get("title") or "").split(" | ")[0],
+                        "page_count": len(sheets),
+                    }
+                    exact = parse_live_v3_schematic(source_txt, export_bytes, sheet=sheet, meta=meta)
+                    if exact.get("available") and exact.get("engine") == "v3-export":
+                        return exact
+            except Exception:
+                pass
+            # 降级：旧版图元抓取（工程导出不可用时至少保留可读图页）
+            try:
+                raw = self.bridge.capture_schematic(sid, page_id)
                 return normalize_live_schematic(raw, sheet)
             except Exception as ex:
                 return empty_schematic(sheet, f"实时读取原理图失败：{ex}", "jlc")
@@ -929,6 +957,181 @@ class AppContext:
         alive, _exe, _err = self._alive_sessions()
         sess = next((s for s in alive if s["session_id"] == res["session_id"]), None)
         return {"session": sess or {"session_id": res["session_id"], "status": "alive", "path": path or "", "title": "", "headless": headless, "origin": "cli"}, "path": path, "reused": False}
+
+    def create_new_project(self, name: str, parent_dir: str = "", description: str = "") -> dict[str, Any]:
+        """同时新建嘉立创同名空白工程（默认带 Board1/Schematic1/PCB1）与本地工程目录。"""
+        nm = str(name or "").strip()
+        if not nm:
+            raise JlcError("请输入新工程名称。", "BAD_REQUEST")
+        if len(nm) > 50:
+            raise JlcError("工程名称太长，请控制在 50 个字符以内。", "BAD_REQUEST")
+        bad_chars = set('\\/:*?"<>|')
+        if any(ch in bad_chars for ch in nm) or nm in (".", "..") or nm.endswith(".") or nm.endswith(" "):
+            raise JlcError('工程名称不能包含 \\ / : * ? " < > | 等字符，也不能以点或空格结尾。', "BAD_REQUEST")
+        if nm.upper() in {"CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "LPT1", "LPT2", "LPT3"}:
+            raise JlcError("这个名称是系统保留名，请换一个工程名称。", "BAD_REQUEST")
+
+        root_raw = str(parent_dir or "").strip() or str(NEW_PROJECTS_DIR)
+        try:
+            root = Path(root_raw).expanduser().resolve()
+        except Exception as ex:
+            raise JlcError(f"本地保存目录无效：{ex}", "BAD_REQUEST") from ex
+        target = root / nm
+        if target.exists():
+            if target.is_file():
+                raise JlcError(f"本地保存位置已存在同名文件：{target}", "LOCAL_DIR_EXISTS")
+            try:
+                has_files = any(target.iterdir())
+            except Exception:
+                has_files = True
+            if has_files:
+                raise JlcError(f"本地目录已存在且不为空：{target}。请换一个工程名称，或先整理该目录。", "LOCAL_DIR_EXISTS")
+        if not root.exists() or not root.is_dir():
+            try:
+                root.mkdir(parents=True, exist_ok=True)
+            except Exception as ex:
+                raise JlcError(f"无法创建本地保存目录：{ex}", "BAD_REQUEST") from ex
+
+        alive, exe, err = self._alive_sessions()
+        if not exe:
+            raise JlcError(err or "未找到嘉立创 EDA 专业版（lceda-pro.exe），无法新建嘉立创工程。", "NOT_INSTALLED")
+        with self.lock:
+            attached = dict(self.attached_session) if self.attached_session else None
+        session = None
+        if attached:
+            session = next((s for s in alive if s["session_id"] == attached.get("session_id")), None)
+        if session is None:
+            session = next((s for s in alive if not s.get("headless")), None) or (alive[0] if alive else None)
+
+        created_session = False
+        if session is None:
+            try:
+                opened = self.open_jlc(None, headless=False)
+            except JlcError:
+                raise
+            except Exception as ex:
+                raise JlcError(f"启动嘉立创 EDA 失败：{ex}", "JLC_OPEN_FAILED") from ex
+            session = opened.get("session") or {}
+            created_session = True
+            if not session.get("session_id"):
+                raise JlcError("已启动嘉立创 EDA，但没有拿到可用的会话，请稍后重试。", "NO_SESSION")
+            time.sleep(0.8)
+        sid = str(session.get("session_id") or "")
+        if not sid:
+            raise JlcError("没有可用的嘉立创 EDA 会话。", "NO_SESSION")
+
+        try:
+            raw = self.bridge.create_project(sid, nm, description or "")
+        except JlcError:
+            raise
+        except Exception as ex:
+            raise JlcError(f"嘉立创新建工程失败：{ex}", "JLC_CREATE_FAILED") from ex
+        project_uuid = str(raw.get("project_uuid") or "")
+        if not raw.get("ok"):
+            extra = f"（嘉立创工程 UUID：{project_uuid}，可到嘉立创工程列表手动打开）" if project_uuid else ""
+            raise JlcError(str(raw.get("error") or "嘉立创新建工程失败") + extra, "JLC_OPEN_FAILED" if project_uuid else "JLC_CREATE_FAILED")
+
+        # 嘉立创侧已成功：建立本地工程目录，保存空白工程导出备份（.epro2）与工程清单
+        local_created = False
+        backup_path: Path | None = None
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+            local_created = True
+            ef = raw.get("export_file")
+            if isinstance(ef, dict) and ef.get("base64"):
+                try:
+                    data = base64.b64decode(str(ef.get("base64") or ""))
+                    if data:
+                        fname = Path(str(ef.get("name") or f"{nm}.epro2")).name
+                        if not fname.lower().endswith(".epro2"):
+                            fname = f"{nm}.epro2"
+                        backup_path = target / fname
+                        backup_path.write_bytes(data)
+                except Exception:
+                    backup_path = None
+        except Exception as ex:
+            raise JlcError(f"嘉立创工程已创建，但本地工程目录创建失败：{ex}", "LOCAL_CREATE_FAILED") from ex
+
+        # 刷新会话并挂接到新工程（后续板图/原理图都实时读取新工程）
+        alive2, _exe2, _err2 = self._alive_sessions()
+        cur_sess = next((s for s in alive2 if s.get("session_id") == sid), None) or session
+        with self.lock:
+            self.attached_session = cur_sess
+            self.state["preview_change_id"] = None
+            self.state["selected_component"] = None
+            self.state["highlighted_net"] = None
+
+        sync_error = ""
+        board_payload: dict[str, Any] | None = None
+        try:
+            board_payload = self.sync_board()
+        except Exception as ex:
+            sync_error = str(ex)
+
+        docs = self.project_docs()
+        proj = raw.get("project") if isinstance(raw.get("project"), dict) else {}
+        board = raw.get("board") if isinstance(raw.get("board"), dict) else {}
+        manifest = {
+            "schema": "pcb-copilot.project-manifest/v1",
+            "name": nm,
+            "description": str(description or ""),
+            "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "local_dir": str(target),
+            "jlc": {
+                "project_uuid": project_uuid,
+                "friendly_name": str(proj.get("friendlyName") or nm),
+                "full_name": str(proj.get("name") or ""),
+                "board_name": str(board.get("name") or ""),
+                "pcb_uuid": str(board.get("pcb_uuid") or ""),
+                "pcb_name": str(board.get("pcb_name") or ""),
+                "schematic_uuid": str(board.get("schematic_uuid") or ""),
+                "schematic_name": str(board.get("schematic_name") or ""),
+                "page_uuid": str(board.get("page_uuid") or ""),
+            },
+            "backup_file": backup_path.name if backup_path else "",
+            "note": "本地工程目录由 PCB Copilot「新建工程」同步创建；工程本体位于嘉立创 EDA 云端，backup_file 为创建后导出的空白工程备份。",
+        }
+        manifest_path = target / "project.json"
+        try:
+            manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+        try:
+            jlc_cfg = self.settings.setdefault("jlc", {})
+            dirs = jlc_cfg.get("project_dirs")
+            if not isinstance(dirs, list):
+                dirs = []
+            rs = str(root)
+            if rs not in dirs:
+                dirs.append(rs)
+                jlc_cfg["project_dirs"] = dirs
+                save_settings(self.settings)
+                self.bridge.project_dirs = dirs
+        except Exception:
+            pass
+
+        status = self.jlc_status()
+        return {
+            "ok": True,
+            "name": nm,
+            "local_dir": str(target),
+            "local_created": local_created,
+            "manifest_file": str(manifest_path),
+            "backup_file": str(backup_path) if backup_path else "",
+            "jlc": {
+                "project_uuid": project_uuid,
+                "friendly_name": str(proj.get("friendlyName") or nm),
+                "full_name": str(proj.get("name") or ""),
+                "board": board,
+                "boards": raw.get("boards") or [],
+            },
+            "board": board_payload,
+            "docs": docs,
+            "status": status,
+            "sync_error": sync_error,
+            "created_session": created_session,
+        }
 
     def sync_board(self, pcb_uuid: str | None = None) -> dict[str, Any]:
         with self.lock:
@@ -3371,6 +3574,19 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(res)
                 except JlcError as ex:
                     self._json({"ok": False, "error": {"message": ex.message, "code": ex.code}}, 200)
+                return
+            if path == "/api/project/new":
+                try:
+                    res = self.ctx.create_new_project(
+                        str(body.get("name") or ""),
+                        str(body.get("parent_dir") or ""),
+                        str(body.get("description") or ""),
+                    )
+                    self._json(res)
+                except JlcError as ex:
+                    self._json({"ok": False, "error": {"message": ex.message, "code": ex.code}}, 200)
+                except Exception as ex:
+                    self._json({"ok": False, "error": {"message": f"新建工程失败：{ex}", "code": "NEW_PROJECT_FAILED"}}, 200)
                 return
             if path == "/api/jlc/open":
                 res = self.ctx.open_jlc(body.get("path"), bool(body.get("headless")))

@@ -2278,7 +2278,7 @@
 
       // 图页边框
       const fr = p.frame;
-      if (fr && fr.x1 != null) {
+      if (fr && fr.x1 != null && !fr.rendered) {
         const a = P(fr.x1, fr.y1), b = P(fr.x2, fr.y2);
         ctx.save();
         ctx.strokeStyle = 'rgba(120, 145, 180, 0.22)';
@@ -2345,33 +2345,63 @@
       }
       ctx.restore();
 
-      // 文字（屏幕像素字号，缩小时保持可读）
+      // 文字（按优先级绘制；缩得很小时隐藏次要属性，放大后自动出现，避免小分屏里互相重叠）
+      const kindRank = { ref: 0, net: 1, text: 2, pin: 3, value: 4, attr: 5, frame: 6 };
+      const items = (p.texts || []).slice().sort((a, b) => (kindRank[a.kind] ?? 4) - (kindRank[b.kind] ?? 4));
+      const placedBoxes = [];
       const drawText = (t) => {
-        const txt = String(t.text || '').trim();
-        if (!txt) return;
+        const rawTxt = String(t.text || '').trim();
+        if (!rawTxt) return;
+        const kind = String(t.kind || 'text');
+        if (kind === 'frame' && s < 0.34) return;
+        if (kind === 'attr' && s < 0.43) return;
+        if (kind === 'pin' && s < 0.4) return;
+        if (kind === 'value' && s < 0.3) return;
+        if ((kind === 'ref' || kind === 'net') && s < 0.18) return;
         const at = P(t.x, t.y);
-        if (at[0] < -160 || at[0] > W + 160 || at[1] < -60 || at[1] > H + 60) return;
-        if (t.kind === 'value' && s < 0.55) return;
-        if (t.kind === 'ref' && s < 0.26) return;
-        if (t.kind === 'net' && s < 0.26) return;
-        const size = Math.max(6.2, Math.min(23, Number(t.size || 8) * s * 1.08));
-        ctx.save();
-        ctx.font = `${t.kind === 'ref' ? '600 ' : ''}${size.toFixed(1)}px ${FONT_SANS}`;
-        ctx.fillStyle = t.color || (t.kind === 'net' ? '#7dd3fc' : '#dbe6f7');
-        ctx.textBaseline = 'middle';
+        if (at[0] < -240 || at[0] > W + 240 || at[1] < -80 || at[1] > H + 80) return;
+        const size = Math.max(5.4, Math.min(24, Number(t.size || 8) * s * 1.05));
         const align = String(t.align || 'CENTER_MIDDLE');
-        const left = align.startsWith('LEFT');
-        ctx.textAlign = left ? 'left' : 'center';
+        const hAlign = align.startsWith('LEFT') ? 'left' : (align.startsWith('RIGHT') ? 'right' : 'center');
+        const vAlign = align.endsWith('TOP') ? 'top' : (align.endsWith('BOTTOM') ? 'alphabetic' : 'middle');
+        const lines = rawTxt.split(/\r?\n/);
+        const lineH = size * 1.18;
+        ctx.save();
+        ctx.font = `${kind === 'ref' ? '600 ' : ''}${size.toFixed(1)}px ${FONT_SANS}`;
+        ctx.fillStyle = t.color || (kind === 'net' ? '#7dd3fc' : '#dbe6f7');
+        ctx.textAlign = hAlign;
+        ctx.textBaseline = vAlign;
         const rot = Number(t.rotation || 0) * Math.PI / 180;
+        // 屏幕包围盒：低优先级文字与已绘文字重叠时跳过，用户放大后自然显示完整属性
+        const maxLen = Math.max(...lines.map((ln) => ln.length), 1);
+        const boxW = maxLen * size * 0.62;
+        const boxH = Math.max(size, (lines.length - 1) * lineH + size);
+        let left = at[0];
+        if (hAlign === 'right') left = at[0] - boxW;
+        else if (hAlign === 'center') left = at[0] - boxW / 2;
+        let top = at[1] - boxH / 2;
+        if (vAlign === 'top') top = at[1];
+        else if (vAlign === 'alphabetic') top = at[1] - size * 0.95;
+        if (kind !== 'ref' && kind !== 'net' && kind !== 'text') {
+          const pad = 1.2;
+          let overlap = false;
+          for (const b of placedBoxes) {
+            const ix = Math.min(left + boxW, b.x + b.w) - Math.max(left, b.x);
+            const iy = Math.min(top + boxH, b.y + b.h) - Math.max(top, b.y);
+            if (ix > pad && iy > pad) { overlap = true; break; }
+          }
+          if (overlap) { ctx.restore(); return; }
+        }
+        placedBoxes.push({ x: left, y: top, w: boxW, h: boxH });
         if (Math.abs(rot) > 0.001) {
           ctx.translate(at[0], at[1]); ctx.rotate(rot);
-          ctx.fillText(txt, 0, 0);
+          for (let i = 0; i < lines.length; i++) ctx.fillText(lines[i], 0, i * lineH);
         } else {
-          ctx.fillText(txt, at[0], at[1]);
+          for (let i = 0; i < lines.length; i++) ctx.fillText(lines[i], at[0], at[1] + i * lineH);
         }
         ctx.restore();
       };
-      for (const t of (p.texts || [])) drawText(t);
+      for (const t of items) drawText(t);
     }
 
     _updateChrome() {
@@ -2648,6 +2678,12 @@
       return `<button type="button" class="layer-row ${on ? '' : 'off'}" data-layer-toggle="${r.key}" title="${on ? '点击隐藏' : '点击显示'}${esc(r.label)}"><span class="layer-dot ${r.round ? 'round' : ''}" style="background:${r.color}"></span><span class="layer-name">${esc(r.label)}</span><span class="layer-count">${r.count} ${r.unit}</span><span class="layer-eye">${icon(on ? 'eye' : 'eye-off')}</span></button>`;
     }).join('');
     el.innerHTML = `
+      <div class="side-block newproj-side-block">
+        <button class="newproj-btn" type="button" data-action="new-project" title="同时在本地和嘉立创 EDA 新建同名工程">
+          <span class="newproj-ico">${icon('plus')}</span>
+          <span class="newproj-text"><b>新建工程</b><small>本地目录 + 嘉立创 EDA 同步创建</small></span>
+        </button>
+      </div>
       <div class="side-block">
         <div class="side-head"><span class="side-title">当前板图</span><button class="side-action" type="button" data-action="open-projects">${icon('folder')}切换</button></div>
         <div class="info-card">
@@ -5004,6 +5040,138 @@ function constraintState() {
   }
 
   // ========================================================================
+  // 新建工程（本地工程目录 + 嘉立创 EDA 同名空白工程）
+  // ========================================================================
+  function joinLocalPath(parent, name) {
+    const p = String(parent || '').trim().replace(/[\\/]+$/, '');
+    const n = String(name || '').trim();
+    if (!p) return n;
+    if (!n) return p;
+    const sep = (p.includes('\\') || /^[A-Za-z]:/.test(p)) ? '\\' : '/';
+    return p + sep + n;
+  }
+
+  function openNewProjectModal() {
+    if (S.ui.modal?.type === 'new-project' && S.ui.newProj?.busy) return;
+    const defaultDir = S.jlc?.new_project_dir || 'E:\\豆包生成文件\\PCB_Projects';
+    S.ui.newProj = { name: '', parent: defaultDir, busy: false, error: '' };
+    S.ui.modal = { type: 'new-project' };
+    renderNewProjectModal();
+    setTimeout(() => { const inp = $('#newProjName'); if (inp) inp.focus(); }, 30);
+  }
+
+  function renderNewProjectModal() {
+    const root = $('#modalRoot');
+    const np = S.ui.newProj;
+    if (!root || S.ui.modal?.type !== 'new-project' || !np) return;
+    const busy = !!np.busy;
+    const defaultDir = S.jlc?.new_project_dir || 'E:\\豆包生成文件\\PCB_Projects';
+    const parent = np.parent || defaultDir;
+    const previewPath = joinLocalPath(parent, String(np.name || '').trim() || '工程名');
+    root.innerHTML = `<div class="modal-backdrop">
+      <div class="modal sm newproj-modal" role="dialog" aria-modal="true" aria-label="新建工程">
+        <div class="modal-head">
+          <div><h2 class="modal-title">${icon('plus')}新建工程</h2><div class="modal-sub">同时在嘉立创 EDA 新建一个同名空白工程，并在本地建立对应的工程目录。</div></div>
+          <button type="button" class="icon-btn" data-close-modal title="关闭" ${busy ? 'disabled' : ''}>${icon('x')}</button>
+        </div>
+        <div class="modal-body">
+          <div class="newproj-form">
+            <div class="field full">
+              <label for="newProjName">工程名称 <small>必填 · 最多 50 个字符</small></label>
+              <input class="input" id="newProjName" type="text" maxlength="50" value="${esc(np.name || '')}" placeholder="例如：电机驱动_v1" autocomplete="off" spellcheck="false" ${busy ? 'disabled' : ''}>
+            </div>
+            <div class="field full">
+              <label for="newProjParent">本地工程保存位置 <small>本地目录将建在该文件夹下</small></label>
+              <input class="input mono" id="newProjParent" type="text" value="${esc(parent)}" placeholder="${esc(defaultDir)}" autocomplete="off" spellcheck="false" ${busy ? 'disabled' : ''}>
+            </div>
+            <div class="newproj-preview"><span class="newproj-preview-label">本地目录</span><code id="newProjPathPreview">${esc(previewPath)}</code></div>
+            <div class="notice info">${icon('info')}<span><b>会同时创建：</b>① 本地工程目录（含 <span class="mono">project.json</span> 工程清单与空白工程备份 <span class="mono">.epro2</span>）；② 嘉立创 EDA 同名空白工程并自动切换到它，默认生成 <b>Board1 / Schematic1 / PCB1</b>；创建完成后工作台自动刷新原理图与空白 PCB。</span></div>
+            <div class="notice warn">${icon('alert')}<span>新建工程会切换嘉立创当前工程并尝试保存当前文档；如果当前工程还有未保存修改，建议先在嘉立创里按 <b>Ctrl+S</b> 保存。</span></div>
+            <div id="newProjStatus" class="newproj-status ${busy ? '' : 'hidden'}"><span class="mini-spin"></span><span>正在嘉立创 EDA 中新建工程并等待默认 Board1 / Schematic1 / PCB1 生成…</span></div>
+            <div id="newProjError" class="notice danger ${np.error ? '' : 'hidden'}">${icon('alert')}<span>${esc(np.error || '')}</span></div>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <div class="modal-foot-note">${busy ? '请稍候，正在与嘉立创 EDA 通信…' : '创建后本地目录与嘉立创工程同名，板图与原理图自动切到新工程。'}</div>
+          <div class="modal-foot-actions">
+            <button class="btn ghost" id="btnNewProjCancel" type="button" ${busy ? 'disabled' : ''}>取消</button>
+            <button class="btn primary" id="btnNewProjCreate" type="button" ${busy ? 'disabled' : ''}>${busy ? '<span class="mini-spin"></span>正在创建…' : icon('plus') + '创建工程'}</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
+    const bc = root.querySelector('.modal-backdrop');
+    bc?.addEventListener('mousedown', (e) => { if (e.target === bc && !busy) closeModal(); });
+    root.querySelectorAll('[data-close-modal]').forEach((b) => b.addEventListener('click', () => { if (!busy) closeModal(); }));
+    const nameEl = $('#newProjName'), parentEl = $('#newProjParent'), preview = $('#newProjPathPreview');
+    const syncPreview = () => {
+      if (!np) return;
+      np.name = String(nameEl?.value || '');
+      np.parent = String(parentEl?.value || '');
+      if (preview) preview.textContent = joinLocalPath(np.parent || defaultDir, np.name.trim() || '工程名');
+    };
+    nameEl?.addEventListener('input', syncPreview);
+    parentEl?.addEventListener('input', syncPreview);
+    const onKey = (e) => {
+      if (e.key === 'Enter' && !busy) { e.preventDefault(); submitNewProject(); }
+    };
+    nameEl?.addEventListener('keydown', onKey);
+    parentEl?.addEventListener('keydown', onKey);
+    $('#btnNewProjCancel')?.addEventListener('click', () => { if (!busy) closeModal(); });
+    $('#btnNewProjCreate')?.addEventListener('click', submitNewProject);
+  }
+
+  async function submitNewProject() {
+    const np = S.ui.newProj;
+    if (!np || np.busy) return;
+    const nameEl = $('#newProjName'), parentEl = $('#newProjParent');
+    np.name = String(nameEl?.value ?? np.name ?? '').trim();
+    np.parent = String(parentEl?.value ?? np.parent ?? '').trim();
+    const invalid = (msg) => {
+      np.busy = false; np.error = msg;
+      renderNewProjectModal();
+      setTimeout(() => { const inp = $('#newProjName'); if (inp) { inp.focus(); inp.select?.(); } }, 20);
+    };
+    if (!np.name) { invalid('请输入工程名称。'); return; }
+    if (np.name.length > 50) { invalid('工程名称太长，请控制在 50 个字符以内。'); return; }
+    if (/[\\/:*?"<>|]/.test(np.name) || np.name === '.' || np.name === '..' || /[. ]$/.test(np.name)) {
+      invalid('工程名称不能包含 \\ / : * ? " < > | 等字符，也不能以点或空格结尾。'); return;
+    }
+    np.busy = true;
+    np.error = '';
+    renderNewProjectModal();
+    try {
+      const res = await apiPost('/api/project/new', { name: np.name, parent_dir: np.parent || '' });
+      if (!res || !res.ok) throw new Error(res?.error?.message || '新建工程失败');
+      if (res.status) { const { ok, ...rest } = res.status; S.jlc = { ...S.jlc, ...rest }; }
+      if (res.docs) {
+        S.ui.docs = res.docs;
+        S.ui.docsSig = docsSignature(res.docs);
+        const firstSheet = (res.docs.sheets || [])[0];
+        S.ui.schSheet = firstSheet ? String(firstSheet.uuid || '') : '';
+        renderDocSelectors();
+      }
+      closeModal();
+      S.ui.newProj = null;
+      if (res.board?.snapshot) {
+        const s = res.board.snapshot;
+        S.ui.boardDocKey = [s.source || '', s.project_path || '', s.project_uuid || '', s.pcb_uuid || ''].join('|');
+        applyBoardPayload(res.board, { fit: true });
+      }
+      await refreshProjectDocs({ forceSchematic: true });
+      if (!res.board?.snapshot) await refreshBoardFromServer({ fit: true });
+      const createdName = res.name || np.name;
+      const localDir = res.local_dir ? `；本地目录：${res.local_dir}` : '';
+      toast(`已新建工程「${createdName}」：嘉立创工程已打开，本地目录已创建${localDir}`, 'success', 6800);
+      if (res.sync_error) toast('新工程空白板图同步提示：' + res.sync_error, 'warn', 6200);
+    } catch (err) {
+      np.busy = false;
+      np.error = String(err.message || err);
+      renderNewProjectModal();
+    }
+  }
+
+  // ========================================================================
   // 工程选择弹窗
   // ========================================================================
   async function openProjectPicker() {
@@ -6398,6 +6566,7 @@ function constraintState() {
       case 'sync-board': syncBoard({ from: 'button', goBoard: true }); break;
       case 'refresh-jlc': refreshJlc({ toastOnDone: true }); break;
       case 'open-projects': openProjectPicker(); break;
+      case 'new-project': openNewProjectModal(); break;
       case 'open-settings-ai': openSettings('ai'); break;
       case 'refresh-balance': refreshBalance(true); break;
       case 'ai-review': goBoardThenChat(PROMPTS.review); break;

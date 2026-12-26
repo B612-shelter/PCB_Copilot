@@ -17,6 +17,8 @@ BACKUP_DIR = DATA_DIR / "backups"
 TMP_DIR = DATA_DIR / "tmp"
 STATIC_DIR = BASE_DIR / "static"
 SAMPLES_DIR = BASE_DIR / "samples"
+_NEW_PROJECTS_DEFAULT = r"E:\豆包生成文件\PCB_Projects" if Path("E:/").exists() else str(BASE_DIR / "projects")
+NEW_PROJECTS_DIR = Path(os.environ.get("PCB_COPILOT_PROJECTS_DIR") or _NEW_PROJECTS_DEFAULT)
 SKILLS_DIR = BASE_DIR / "skills"
 EASYEDA_SKILL_DIR = SKILLS_DIR / "easyeda-api"
 REVIEW_SKILL_DIR = SKILLS_DIR / "lceda-pro-review"
@@ -36,7 +38,7 @@ RUNTIME_FILE = DATA_DIR / "runtime.json"
 
 APP_NAME = "PCB Copilot"
 APP_FULL_NAME = "PCB Copilot · AI PCB 本地工作台"
-APP_VERSION = "0.3.24"
+APP_VERSION = "0.3.25"
 
 for _d in (DATA_DIR, CAPTURE_DIR, EXPORT_DIR, BACKUP_DIR, TMP_DIR,
            INVENTORY_DIR, INVENTORY_STATE_DIR, INVENTORY_BOMS_DIR,

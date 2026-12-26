@@ -4,6 +4,24 @@
 > 仓库：https://github.com/B612-shelter/PCB_Copilot
 > 本文件按版本持续记录迭代内容，配合 GitHub 提交历史作为连续开发记录。
 
+## 2026-12-26 · v0.3.25 — 新增「新建工程」（本地目录 + 嘉立创同名空白工程），实时原理图改用工程导出精确解析
+
+- **需求背景**：用户希望在「当前板图」上方新增「新建工程」入口，点击后工作台同时创建本地工程目录与嘉立创 EDA 同名新工程（空白工程也可）；同时指出左侧只读实时原理图准确度太低（只是引脚拼出的占位框、文字重叠、图形缺失），需要显著提高准确度。
+- **新建工程（后端）**：
+  - 新增 `core/jlc_new_project.js`：在嘉立创编辑器内先尝试保存当前文档，调用 `dmt_Project.createProject(name, …, description)` → `openProject(uuid)` → `waitForReady(uuid, 30000)`；新建后每 500ms 轮询 `dmt_Board.getAllBoardsInfo()` 最多 18 次，等待嘉立创自动生成默认 `Board1 / Schematic1 / PCB1`，仅在仍为空时才显式 `dmt_Board.createBoard()`，避免多出 `Board2`；打开首个原理图图页并导出空白工程 `.epro2` 备份（按 3 字节整数倍分块做 base64，修复工程导出 ZIP 在块边界损坏的问题）。
+  - `core/jlc.py` 新增 `create_project(session_id, name, description="")`；`core/config.py` 新增 `NEW_PROJECTS_DIR`（Windows E 盘存在时默认 `E:\豆包生成文件\PCB_Projects`，可用环境变量 `PCB_COPILOT_PROJECTS_DIR` 覆盖）。
+  - `core/server.py` 新增 `POST /api/project/new`（body：`name`、`parent_dir`、`description`）与 `AppContext.create_new_project()`：校验工程名（非空、≤50 字符、禁止 `\ / : * ? " < > |`、禁止点或空格结尾、禁止 Windows 保留名）；默认目录或用户指定父目录下建立同名本地工程目录，目录已存在且非空返回 `LOCAL_DIR_EXISTS`；优先复用当前已挂接会话，否则选窗口会话，再否则新开可见嘉立创会话；成功后写入 `project.json` 工程清单（`schema: pcb-copilot.project-manifest/v1`，记录嘉立创工程 / 板 / PCB / 原理图 / 图页 UUID 与备份文件名）、保存空白 `.epro2` 备份、把本地父目录加入设置中的本地工程目录并刷新文档清单、同步空白板图；`GET /api/jlc/status` 增加 `new_project_dir`。
+  - `core/jlc_snapshot.js` / `core/board.py`：空 PCB 不再抛错，返回 `empty: true` 与 25.4 × 25.4 mm 回退边界，保证新建空白工程后仍能正常同步与显示。
+- **新建工程（前端）**：`static/app.js` 在左侧栏「当前板图」上方新增橙色渐变「新建工程 · 本地目录 + 嘉立创 EDA 同步创建」入口；新增 `openNewProjectModal / renderNewProjectModal / submitNewProject` 弹窗（工程名称、本地保存位置、实时路径预览、会同时创建的两项内容提示、Ctrl+S 保存提醒、创建中状态、错误提示、Enter 提交、遮罩/取消关闭），调用 `POST /api/project/new`，成功后更新工程文档、切到新工程空白板图与原理图并弹出成功提示；`static/app.css` 新增 `.newproj-*` 样式。
+- **实时原理图精确解析**：
+  - 新增 `core/jlc_live_schematic.js`：在编辑器打开目标图页，通过 `sys_FileManager.getDocumentSource()` 读取图页 DOCHEAD 源码，再通过 `sys_FileManager.getProjectFile()` 导出完整 `.epro2`（含 `.epru` 中的 SYMBOL / DEVICE / FOOTPRINT 库）并 base64 回传；`core/jlc.py` 新增 `capture_live_schematic(session_id, page_uuid)`。
+  - 重写 `core/schematic.py` 的 `_V3Symbol` 与 `_parse_v3_schematic_page`，新增 `parse_live_v3_schematic(page_source, export_bytes, sheet, meta)`：按 `partId` 解析真实符号图形（RECT / POLY / CIRCLE / ARC / PIN）与 90° 旋转引脚，从引脚子属性读取 Pin Name / Pin Number；通过 DEVICE → Symbol / Footprint 映射真实符号与封装名，补全 value 为空的可见属性（Value / Tolerance / Manufacturer Part / Supplier Footprint 等来自 device 属性）；解析全局电源网络标签 `Global Net Name`；按导出 SYMBOL 渲染真实 A4 图框与标题栏（含 Company / Version / Page Size / Project Name / Page Name / Page No. / Page Count 等静态与动态文字）；页面 `TEXT.value` 的多行注释按真实坐标与 `\n` 分行绘制；隐藏（`valueVisible: false`）的 NET 标签不再绘制，避免重叠；无导出时降级为 `v3-source`，完全失败时回退旧版 `capture_schematic + normalize_live_schematic`。
+  - `core/server.py` 的 `AppContext.schematic_page` 优先使用上述精确解析；`static/app.js` 的 `SchematicViewer.draw` 文字渲染升级：按 `ref > net > text > pin > value > attr > frame` 优先级绘制、按缩放比例隐藏次要文字（图框 <0.34、属性 <0.43、引脚 <0.4、数值 <0.3、位号/网络 <0.18）、支持 LEFT / RIGHT / CENTER 与 TOP / MIDDLE / BOTTOM 对齐、按 `\n` 多行绘制、屏幕包围盒碰撞跳过（位号 / 网络 / 说明文字不跳过）、字号 `max(5.4, min(24, size*s*1.05))`；真实图框已渲染时不再画旧虚线框。
+- **实测**：
+  - 新建工程端到端（隔离 headless 会话，避免切换用户当前窗口工程）：`POST /api/project/new` 耗时 22.99s 成功，嘉立创返回 `Board1 / PCB1 / Schematic1 / P1`（工程 UUID `fd5e2e2ce59a424b90e2fe6acda0363d`）；本地生成 `project.json` 与 10,906 字节 `.epro2`（ZIP 校验通过，含 77,874 字符 `.epru`）；空白板同步为 0 器件 / 25.4 × 25.4 mm / `empty=true`，空白原理图解析成功且真实图框已渲染；重复创建同名目录返回 `LOCAL_DIR_EXISTS`；前端非法名称（`bad/name`）即时提示且不发起请求。
+  - 实时原理图（用户当前工程 `MP4560-DCDC模块_copy`，Schematic1 · P1）：`engine=v3-export`，52 元件 / 68 导线 / 90 引脚 / 195 文本 / 真实 A4 图框 1170 × 825 mil；1600×1000 全宽与 195% 放大截图核对：U1 MP4560DN-LF-Z 真实符号与引脚名（SW / EN / COMP / FB / GND / FREQ / VIN / BST / PGND）、R / C / L / D 的阻容感值与 ±1% / R0805 / C0805 等属性、GND / VIN / +3.3V 电源标签、多行注释「输入5~55V；小于等于5V输入时推荐焊接D1；输出3.3V；最大输出电流2A」、图框与标题栏（Schematic1 / P1 / MP4560-DCDC模块_copy / 嘉立创EDA）均正确绘制；1600 分屏、1366×768 分屏、新建工程弹窗与非法名称提示截图核对通过，控制台 `errors=[]`。
+  - 已知说明：新建工程会真实切换嘉立创当前工程并尝试保存当前文档，弹窗已提示先在嘉立创按 Ctrl+S 保存未保存修改；隔离测试在嘉立创账号云端留下测试工程 `PCB_Copilot_新建测试_20261226`（`fd5e2e2ce59a424b90e2fe6acda0363d`）与此前的 `PCB_Copilot_新工程接口测试`（`baffe48482eb4107b96c04e9fcff8eec`），`dmt_Project.deleteProject` 在接口中返回 false，未能自动清理，可在嘉立创工程列表手动删除。`APP_VERSION` 升至 `0.3.25`，`README.md`、`CHANGELOG.md` 同步更新并推送 GitHub。
+
 ## 2026-12-26 · v0.3.24 — 分析视图更名 PCB，新增左侧原理图只读对照与多原理图 / 多 PCB 切换
 
 - **需求背景**：用户希望工作台与嘉立创 EDA 并行、帮助加速使用嘉立创而不是替代它。板图工作区的「分析视图」更名为「PCB」，并在左侧新增「原理图」只读对照界面；同一工程可能存在多个原理图、多个图页和多个 PCB，需要都能切换查看。

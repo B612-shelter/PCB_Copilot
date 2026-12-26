@@ -28,6 +28,8 @@ CREATE_NO_WINDOW = 0x08000000 if IS_WIN else 0
 SNAPSHOT_JS_PATH = Path(__file__).resolve().parent / "jlc_snapshot.js"
 DOCS_JS_PATH = Path(__file__).resolve().parent / "jlc_docs.js"
 SCHEMATIC_JS_PATH = Path(__file__).resolve().parent / "jlc_schematic.js"
+LIVE_SCHEMATIC_JS_PATH = Path(__file__).resolve().parent / "jlc_live_schematic.js"
+NEW_PROJECT_JS_PATH = Path(__file__).resolve().parent / "jlc_new_project.js"
 
 
 class JlcError(Exception):
@@ -383,6 +385,28 @@ class JlcBridge:
         raw = self.invoke(session_id, code, timeout_ms=60000, timeout=90.0)
         if not isinstance(raw, dict):
             raise JlcError("原理图数据格式异常", "BAD_SCHEMATIC")
+        return raw
+
+    def capture_live_schematic(self, session_id: str, page_uuid: str) -> dict[str, Any]:
+        """读取当前原理图图页的 DOCHEAD 源码与工程导出 .epro2（只读，用于精确符号渲染）。"""
+        if not page_uuid:
+            raise JlcError("缺少原理图图页 UUID", "BAD_REQUEST")
+        code = LIVE_SCHEMATIC_JS_PATH.read_text(encoding="utf-8").replace(
+            "__PAGE_UUID__", json.dumps(str(page_uuid))
+        )
+        raw = self.invoke(session_id, code, timeout_ms=90000, timeout=120.0)
+        if not isinstance(raw, dict):
+            raise JlcError("实时原理图源数据格式异常", "BAD_SCHEMATIC")
+        return raw
+
+    def create_project(self, session_id: str, name: str, description: str = "") -> dict[str, Any]:
+        """在指定嘉立创会话中新建并打开同名工程，等待默认 Board1 生成并导出空白工程备份。"""
+        code = NEW_PROJECT_JS_PATH.read_text(encoding="utf-8")
+        code = code.replace("__PROJECT_NAME__", json.dumps(str(name), ensure_ascii=False), 1)
+        code = code.replace("__PROJECT_DESC__", json.dumps(str(description or ""), ensure_ascii=False), 1)
+        raw = self.invoke(session_id, code, timeout_ms=120000, timeout=180.0)
+        if not isinstance(raw, dict):
+            raise JlcError("嘉立创新建工程返回数据格式异常", "BAD_NEW_PROJECT")
         return raw
 
     def select_component(self, session_id: str, designator: str) -> dict[str, Any]:
