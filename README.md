@@ -2,6 +2,7 @@
 
 **参赛话题：#嘉立创EDA AI生态热身赛**
 
+
 <img src="assets/icon.png" alt="PCB Copilot" width="88" />
 
 > 一块板，一位 AI 副驾。把嘉立创 EDA 专业版里的 PCB 工程同步到本机工作台，看板图、跑检查、问 AI，全程在你这台电脑上完成。
@@ -10,7 +11,7 @@
 
 *总览界面：内置合成演示板 LumenDrive-M1，离线演示状态。*
 
-**版本**：v0.3.13（连接页删除「运行中的会话」列表，嘉立创 EDA 与 AI 模型接口两块改为上下竖排；分析视图铜区支持逐块小眼睛排除 / 显示，删除「当前板图」里的器件 / 焊盘、走线 / 过孔统计，AI 定位提示移入 AI 副驾；左侧新增「设置」，可编辑画板约束内容并支持 AI 辅助修改） · **平台**：Windows 10/11 · **依赖**：Python 3.10+（标准库即可运行；导入/导出 `.xlsx` 需要 `openpyxl`，可执行 `pip install -r requirements.txt`，CSV 与已有 JSON 数据不依赖它）
+**版本**：v0.3.14（连接中心改为左右两列：嘉立创 EDA 专业版在左、AI 模型接口在右；分析视图删除底部检查器条与截图 / 嘉立创原图入口，只保留矢量分析视图；设置页把画板约束规则与两个内置 Skill 的提示词原文（EasyEDA API Skill、lceda-pro-review）作为只读内置内容展示，另设可编辑的「我的补充约束」，AI 辅助修改只改补充部分） · **平台**：Windows 10/11 · **依赖**：Python 3.10+（标准库即可运行；导入/导出 `.xlsx` 需要 `openpyxl`，可执行 `pip install -r requirements.txt`，CSV 与已有 JSON 数据不依赖它）
 
 ---
 
@@ -21,7 +22,7 @@ PCB Copilot 是一个**本地运行**的 PCB 工作台：后端是一个 Python 
 它做五件事：
 
 1. **接入 AI**：支持任意 OpenAI 兼容的 `/chat/completions` 接口（DeepSeek、通义千问、豆包·火山方舟、智谱、Kimi、硅基流动、OpenAI、Ollama、自定义网关），有真实流式输出、深度思考折叠、工具调用；**没有 API Key 也能用**——内置离线演示回答。
-2. **连接嘉立创 EDA 专业版**：调用嘉立创官方 CLI，在独立会话里打开 `.eprj3` 工程，把当前 PCB 的器件、焊盘、网络、走线、过孔、铺铜、板框、DRC 同步到工作台；支持定位器件/网络和截取嘉立创原图。
+2. **连接嘉立创 EDA 专业版**：调用嘉立创官方 CLI，在独立会话里打开 `.eprj3` 工程，把当前 PCB 的器件、焊盘、网络、走线、过孔、铺铜、板框、DRC 同步到工作台；支持定位器件/网络（v0.3.14 起不再截取嘉立创原图）。
 3. **看得见的板图与检查**：矢量板图、图层开关、网络高亮、6 项规则预检、实时 DRC、BOM 表与 CSV 导出、Markdown 报告导出。
 4. **MCP 通道 + 受控写入（v0.2 新增）**：工作台在本机托管嘉立创官方 MCP 服务（`lceda-pro --mcp http`），AI 可通过它查询 API 文档、调用只读命令；需要改板时，AI 只能先生成**待确认变更**（移动器件 / 修改器件值 / 修改位号），由你在卡片上点击「确认执行」后才会真正写入嘉立创，执行前自动备份、执行后校验落盘并支持撤销。
 5. **库存与物料核对（v0.3 新增）**：把原独立的「硬件物料核对清单」桌面工具完整内嵌进工作台左侧导航 **物料 → 库存**：导入 BOM 生成可逐项打勾的核对清单，打勾后询问「这份 BOM 做几套、要不要扣库存」，缺料按起订量自动入库；并内置库存台账、手动盘点、变动记录、按 BOM 采购入库、导出核对结果/库存表、立创核验。不再需要打开独立桌面程序。
@@ -65,12 +66,12 @@ python app.py --port 8765
 | 工作区 | 能做什么 |
 | --- | --- |
 | **总览** | 板子关键指标（器件、网络、走线总长、DRC 问题）、当前板卡摘要、连接状态（嘉立创 / AI 模型）、规则预检摘要、AI 快捷指令 |
-| **板图** | 交互式矢量板图：平移缩放、点选器件、高亮网络、悬浮查看信息、图层显隐、DRC 标记定位；右侧检查器查看器件参数与所在网络；**启动加载和点击「同步板图」后默认进入「分析视图」**，也可随时手动切换「嘉立创原图」（与嘉立创编辑器画面一致）。**分析视图会绘制真实铺铜（v0.3.8）与实心填充铜皮（v0.3.10），并按真实封装外形绘制器件（v0.3.9）**：顶层暖色、底层蓝色，同一层多块铜独立编号配色（v0.3.10 调色板扩到 10 色），实心为实际铺铜 / 填充铜皮、留空为未铺铜 / 避让区；`pcb_PrimitiveFill` 采集的实心铜皮（如 P1 端子的 +3.3V 铜皮）与 `Pour / Poured` 铺铜一并计入铜区、图例和图层显隐；连接器外壳改为透明描边，P1 下方 GND 与 +3.3V 两块铜皮和避让间隙可直接看到；**v0.3.13 起铺铜图例每一行都带小眼睛，可逐块排除 / 显示铜区**，左栏「当前板图」只保留板框尺寸与层数；检查器空状态只提示「点选板图上的器件」，AI 定位提示移到右侧 AI 副驾欢迎文案与输入框占位中 |
+| **板图** | 交互式矢量板图：平移缩放、点选器件、高亮网络、悬浮查看信息、图层显隐、DRC 标记定位；**v0.3.14 起只保留矢量「分析视图」**，删除「嘉立创原图」切换、截图按钮和底部检查器条（「点选板图上的器件 / 查看审查」不再显示，器件定位与解读统一交给右侧 AI 副驾）。**分析视图会绘制真实铺铜（v0.3.8）与实心填充铜皮（v0.3.10），并按真实封装外形绘制器件（v0.3.9）**：顶层暖色、底层蓝色，同一层多块铜独立编号配色（v0.3.10 调色板扩到 10 色），实心为实际铺铜 / 填充铜皮、留空为未铺铜 / 避让区；`pcb_PrimitiveFill` 采集的实心铜皮（如 P1 端子的 +3.3V 铜皮）与 `Pour / Poured` 铺铜一并计入铜区、图例和图层显隐；连接器外壳改为透明描边，P1 下方 GND 与 +3.3V 两块铜皮和避让间隙可直接看到；**v0.3.13 起铺铜图例每一行都带小眼睛，可逐块排除 / 显示铜区**，左栏「当前板图」只保留板框尺寸与层数 |
 | **审查** | 运行 6 项规则预检、调用嘉立创实时 DRC、按严重程度分组查看违规、点击违规在板图上定位、导出 Markdown 报告 |
 | **物料** | 由板图数据自动汇总的 BOM（按位号分组），支持搜索、点击位号跳回板图并选中器件、导出 CSV |
 | **库存** | 内嵌的「硬件物料核对清单 + 库存台账」：导入物料表、逐项打勾核对、登记本次用料、核对库存、库存台账与采购入库、立创核验、导出。左侧「库存」按钮带徽标：有待核对项显示剩余未核对数，否则有欠料时显示欠料项数 |
-| **连接** | **嘉立创 EDA 统一连接卡片**（CLI 与 MCP 是同一套连接的两种用法，不再拆成两条通道）：安装与版本状态、本地工程、嘉立创原图（v0.3.13 起删除「运行中的会话」列表）；主操作是等宽的橙色「启动嘉立创 EDA」和「连接嘉立创」（v0.3.11 起不再放同步板图按钮）；**「连接嘉立创」是唯一连接入口（v0.3.12）**：点击后同时启动 MCP 并自动挂接运行中的会话（优先窗口会话），成功后按钮变为绿色「已连接」，再次点击断开（停止 MCP + 解除挂接）；打开工程改为系统文件选择框直接选 `.eprj3` 等工程文件（v0.3.11，不再要求手输路径）；同一卡片内查看 MCP 模式 / PID / 端口 / 工具清单、受控写入开关；**v0.3.13 起嘉立创 EDA 卡片与 AI 模型接口卡片改为上下竖排**，两块连接信息可同时看到；下方是**最近变更队列**（确认执行 / 取消 / 撤销 / 在板图定位）。**画板约束技能**的启用开关位于板图工作区 AI 副驾面板顶部（只保留「是否启用这个技能」单行开关，只约束 AI 画板与审查，不展示文档统计 / 规则详情，也不再提供「用技能审查」按钮，不参与嘉立创连接）；约束内容与 AI 辅助修改在左侧「设置」中管理；API 余额在左侧栏紧凑显示 |
-| **设置** | **v0.3.13 新增**。当前提供「画板约束」管理：直接编辑 EasyEDA 画板约束技能内容（默认 667 字符，支持保存、恢复默认、重新载入），保存后立即生效并持久化到 `data/settings.json` 的 `skills.easyeda_api.constraint`（为空表示使用内置默认）；还可以用自然语言描述修改要求，点「AI 辅助修改」让已配置的 AI 生成一份完整修改稿填入编辑框，核对后再点「保存修改」才会生效。官方 API 文档 `skills/easyeda-api/SKILL.md` 保持只读供 AI 检索 |
+| **连接** | **嘉立创 EDA 统一连接卡片**（CLI 与 MCP 是同一套连接的两种用法，不再拆成两条通道）：安装与版本状态、本地工程（v0.3.13 起删除「运行中的会话」列表；v0.3.14 起删除「嘉立创原图」预览与截图入口）；主操作是等宽的橙色「启动嘉立创 EDA」和「连接嘉立创」（v0.3.11 起不再放同步板图按钮）；**「连接嘉立创」是唯一连接入口（v0.3.12）**：点击后同时启动 MCP 并自动挂接运行中的会话（优先窗口会话），成功后按钮变为绿色「已连接」，再次点击断开（停止 MCP + 解除挂接）；打开工程改为系统文件选择框直接选 `.eprj3` 等工程文件（v0.3.11，不再要求手输路径）；同一卡片内查看 MCP 模式 / PID / 端口 / 工具清单、受控写入开关；**v0.3.14 起两列并排：嘉立创 EDA 专业版在左列、AI 模型接口在右列**，两块连接信息同时可见；下方是整行的**最近变更队列**（确认执行 / 取消 / 撤销 / 在板图定位）。**画板约束技能**的启用开关位于板图工作区 AI 副驾面板顶部（只保留「是否启用这个技能」单行开关，只约束 AI 画板与审查，不展示文档统计 / 规则详情，也不再提供「用技能审查」按钮，不参与嘉立创连接）；内置提示词与补充约束在左侧「设置」中管理；API 余额在左侧栏紧凑显示 |
+| **设置** | **v0.3.13 新增，v0.3.14 重构为只读内置 + 可编辑补充**。页面分三块只读内置内容（深色淡字、带「内置 · 只读」锁标，不可修改）：① 画板约束内置规则 `EASYEDA_SKILL_PROMPT`（667 字符）；② `EasyEDA API Skill` 提示词原文（`skills/easyeda-api/SKILL.md`，约 2 万字符，不展示 287 篇 API 文档）；③ `lceda-pro-review` 工程审查提示词原文（`skills/lceda-pro-review/SKILL.md`，约 4.7 千字符）。每次 AI 对话会把内置规则 + 两个 Skill 提示词 + 用户补充约束一并注入。下方「我的补充约束」是用户自己的可编辑内容（默认空白，留空表示只用内置内容），支持保存、清空补充、重新载入；「AI 辅助修改」只改这一段，生成修改稿填入编辑框但不自动保存，核对后再点「保存补充约束」生效。补充内容保存在 `data/settings.json` 的 `skills.easyeda_api.constraint` |
 
 ### AI 副驾
 
@@ -84,7 +85,7 @@ python app.py --port 8765
 
 ### 板图与 BOM 联动
 
-- 在 BOM 里点击位号（如 `U1`）→ 自动切回板图并选中该器件，检查器同步显示。
+- 在 BOM 里点击位号（如 `U1`）→ 自动切回板图并选中该器件，画布高亮与悬浮提示同步显示。
 - 点击网络列表里的网络 → 板图上高亮该网络的全部焊盘与走线。
 - 在审查里点击违规 → 回到板图定位到对应器件/位置；真实嘉立创工程还会尝试让嘉立创编辑器同步定位。
 
@@ -170,7 +171,7 @@ python app.py --port 8765
 4. 打开成功后，顶栏状态变为 **「嘉立创 · 已连接」**，板图来源徽标显示「嘉立创实时同步」；
 5. 需要重新拉取最新快照时，在板图工作区点 **「同步板图」**（连接页不再放同步板图按钮）；总览右上仍保留快捷同步入口；在审查页点「运行实时 DRC」会直接在嘉立创里执行 DRC 并取回结果。
 
-> 如果你已经在嘉立创 EDA 里打开了工程，点「连接嘉立创」会自动挂接运行中的会话（优先窗口会话，同一工程复用已有会话，不会重复开窗）；按钮随后显示绿色「已连接」，再次点击即断开（停止 MCP 并解除挂接）。「运行中的会话」列表只展示状态，不再提供单独的「连接」按钮。
+> 如果你已经在嘉立创 EDA 里打开了工程，点「连接嘉立创」会自动挂接运行中的会话（优先窗口会话，同一工程复用已有会话，不会重复开窗）；按钮随后显示绿色「已连接」，再次点击即断开（停止 MCP 并解除挂接）。连接页不再单独显示「运行中的会话」列表，会话统一由「连接嘉立创」自动挂接。
 
 ### 能同步的数据
 
@@ -184,11 +185,11 @@ python app.py --port 8765
 - **画法**：`BoardViewer._drawPours()` 使用 `Path2D` + `nonzero` 填充规则，实心区域就是实际铺下的铜，内部孔洞（避让区）保持留空；底层先画、顶层后画，**暖色系（红 / 橙 / 粉 / 黄等 10 色）代表顶层铜区，蓝色系（蓝 / 青 / 紫等 10 色）代表底层铜区**；同一层多块铜（含 Fill 实心铜皮）按块独立配色并编号。铺铜边框用虚线标出分铜区范围；连接器外壳采用透明描边，不遮挡其下方铜皮。
 - **判读**：画布上直接标注「顶层铜区 N / 底层铜区 N」；左下角 `#pourLegend` 图例汇总每块铜区的图层、编号、网络与面积。以 `MP4560-DCDC模块_copy` 为例：同步后共 **9 块铜区（顶层 7 块 + 底层 2 块）**——顶层 GND 铺铜 2 块（961 + 42.1 mm²）、VIN 填充 3 块（4.3 + 4.3 + 25.9 mm²）、`$1N813` 填充 1 块（31.9 mm²）、**`+3.3V` 填充 1 块（101 mm²）**；底层 GND 铺铜 1 块（1180 mm²）与 VIN 填充 1 块（105 mm²）。**P1 接线端子下方：1 脚（+3.3V）落在 `e2694` +3.3V 铜皮内，2 脚（GND）落在 `e95` GND 铺铜内，两块铜之间的避让间隙与嘉立创原图一致**。在左侧「图层与标记」里隐藏顶层，即可单独查看底层 GND / VIN 两块铜区；留空处就是未铺铜 / 避让区。
 
-### 定位与截图
+### 定位与器件外形
 
-- 点选器件、BOM 位号或 DRC 违规时，工作台会尝试调用嘉立创编辑器定位到对应位置；
-- 板图页有 **「嘉立创原图」** 时点「重新截取」可获取当前视图；**启动加载和点击「同步板图」后默认进入「分析视图」**（可点选器件、高亮网络、看真实铺铜与器件封装），需要对照嘉立创编辑器画面时再手动切到「嘉立创原图」。
-- **器件外形与连接器（v0.3.9；v0.3.10 透出铜皮）**：同步时 `core/jlc_snapshot.js` 通过 `pcb_Primitive.getPrimitivesBBox([componentId])` 采集每个器件的真实封装包围盒（含丝印 / 焊盘），`core/board.py` 把它转换成板图坐标下的 `body{cx,cy,w,h}`；前端 `compBBox()` 优先使用 `body.cx/cy` 定位，因此像 DC-DC 模块右侧 `P1`（WJ500V-5.08-2P 接线端子）会按约 10.5×10.5mm 的真实外形绘制外壳、内框与进线侧条纹，两个通孔焊盘按 2mm 圆焊盘显示；检查器与悬浮提示会标明「连接器 / 接头」。同时修正嘉立创 V4.1.126 通孔椭圆焊盘「宽为 mm、高为 mil」的混合单位问题（如 `["ELLIPSE",2,78.7]` 还原为 2mm 圆）。v0.3.10 起连接器外壳改为极淡透明填充 + 琥珀色描边，不再用不透明深色底盖住下方铜皮，因此能直接看到 P1 压着的 +3.3V 和 GND 两块不同铜皮。
+- 点选器件、BOM 位号或 DRC 违规时，工作台会尝试调用嘉立创编辑器定位到对应位置；需要看器件解释或让 AI 定位时，直接在右侧 AI 副驾提问（例如「定位 R2」）。
+- **v0.3.14 起删除板图里的「嘉立创原图」视图、截图按钮、底部检查器条与所有自动截图逻辑**：连接嘉立创后编辑器本身就是打开的，工作台只保留实时矢量分析视图，不再生成或预览 `data/captures/` 截图（旧截图文件保留在磁盘，可在清理数据时删除）。
+- **器件外形与连接器（v0.3.9；v0.3.10 透出铜皮）**：同步时 `core/jlc_snapshot.js` 通过 `pcb_Primitive.getPrimitivesBBox([componentId])` 采集每个器件的真实封装包围盒（含丝印 / 焊盘），`core/board.py` 把它转换成板图坐标下的 `body{cx,cy,w,h}`；前端 `compBBox()` 优先使用 `body.cx/cy` 定位，因此像 DC-DC 模块右侧 `P1`（WJ500V-5.08-2P 接线端子）会按约 10.5×10.5mm 的真实外形绘制外壳、内框与进线侧条纹，两个通孔焊盘按 2mm 圆焊盘显示；悬浮提示会标明「连接器 / 接头」。同时修正嘉立创 V4.1.126 通孔椭圆焊盘「宽为 mm、高为 mil」的混合单位问题（如 `["ELLIPSE",2,78.7]` 还原为 2mm 圆）。v0.3.10 起连接器外壳改为极淡透明填充 + 琥珀色描边，不再用不透明深色底盖住下方铜皮，因此能直接看到 P1 压着的 +3.3V 和 GND 两块不同铜皮。
 
 ### 已知限制
 
@@ -221,7 +222,7 @@ python app.py --port 8765
 
 | action | 说明 | 校验 |
 | --- | --- | --- |
-| `move` | 移动器件（`x_mm`、`y_mm`，可选 `rotation`） | 坐标必须在板框范围内（相对板框包围盒左上角，X 向右、Y 向下，单位 mm，与器件检查器显示一致） |
+| `move` | 移动器件（`x_mm`、`y_mm`，可选 `rotation`） | 坐标必须在板框范围内（相对板框包围盒左上角，X 向右、Y 向下，单位 mm，与画布悬浮提示显示一致） |
 | `set_value` | 修改器件值（`value`，如 `1uF`、`10kΩ`，1–40 个字符） | 与当前值不同；写入 `otherProperty.Value`，并在器件名不是公式时同步 `name` |
 | `set_designator` | 修改位号（`new_designator`，如 `R11`） | 字母开头，字母/数字/下划线，最长 16 个字符，且不得与现有位号重复 |
 
@@ -253,12 +254,13 @@ python app.py --port 8765
 工作台已把嘉立创官方 **EasyEDA API Skill**（`skills/easyeda-api/`，v1.0.3，MIT，作者 JLCEDA）接入本地工具，作为 **AI 画板与审查约束技能**。它**不负责连接嘉立创EDA**：嘉立创连接统一由 CLI / MCP 完成；技能不再依赖 Node.js、不启动 Bridge、不需要 `run-api-gateway.eext` 扩展。
 
 - **板图工作区 AI 副驾面板顶部「画板约束」单行开关**（v0.3.7 从左侧栏移入；v0.3.8 精简）：只显示「画板约束 · 是否启用这个技能：已启用 / 未启用」，不再展示文档规模统计、枚举 / 接口数量和四条规则详情，也移除了「用技能审查」按钮；连续点击开关不会再卡在「切换中…」。
-- **约束内容的编辑（v0.3.13 新增）**：左侧导航「设置」页直接展示当前画板约束全文，支持手动编辑、保存、恢复默认与重新载入；自定义内容保存在 `data/settings.json` 的 `skills.easyeda_api.constraint`（为空回退到内置默认 `EASYEDA_SKILL_PROMPT`），保存后下一条 AI 消息立即使用新内容。设置页还提供「AI 辅助修改」：用自然语言描述要求，AI 返回完整修改稿但不自动保存，需核对后手动保存。
+- **内置内容只读与「我的补充约束」（v0.3.14 重构）**：左侧导航「设置」页上方分三块只读展示（深色淡字 + 「内置 · 只读」锁标，不可编辑）：① 画板约束内置规则 `EASYEDA_SKILL_PROMPT`（667 字符，禁止启动 Bridge 等边界）；② **EasyEDA API Skill** 提示词原文（`skills/easyeda-api/SKILL.md` 去掉 frontmatter 的正文，约 2 万字符；只放提示词，不展示 287 篇 API 参考文档）；③ **lceda-pro-review 工程审查**提示词原文（v0.3.14 新增 `skills/lceda-pro-review/`，约 4.7 千字符，包含 .epru 解析、审查清单、连线重建方法与汇报口径）。三块内置内容不可修改，会随每次 AI 对话一起发给 AI 副驾。
+- **「我的补充约束」可编辑**：设置页下方是用户自己的补充约束（默认为空，留空表示只用上方内置内容），保存在 `data/settings.json` 的 `skills.easyeda_api.constraint`；支持「保存补充约束」「清空补充」「重新载入」。「AI 辅助修改」只改这一段：AI 会按自然语言返回补充约束修改稿并填入编辑框，不会动内置技能提示词，也不会自动保存，需核对后再点「保存补充约束」生效（v0.3.13 首次加入，v0.3.14 改为只编辑补充部分）。
 - **启用后的作用**：`skills.easyeda_api.enabled=true` 时，AI 的系统提示词会注入当前生效的画板与审查约束（必须先用 `easyeda_skill` 查文档再下结论、遵循命名与坐标单位规范、改板走待确认变更、审查必须给板图证据与文档依据），同时 `easyeda_skill` 只读工具会提供给 AI；关闭后不注入约束，也不向 AI 提供该工具。
 - **AI 副驾只读工具 `easyeda_skill`**：`action=search` 按关键词检索 API 参考与开发指南；`action=read` 精读指定文档（每次最多约 1.4 万字符）；`action=status` 查看技能启用状态与文档规模。文档按需检索，不会把 287 篇文档整包塞进提示词。
 - **安全边界**：`easyeda_skill` 只读；涉及改板仍走既有受控写入流程（`propose_component_change` → 用户确认 → 备份 → 执行 → 校验）。
 
-**HTTP 接口**：`GET /api/skills/easyeda/status`、`POST /api/skills/easyeda/toggle`（`{"enabled": true|false}`）、`GET /api/skills/easyeda/constraint`（读取当前约束、内置默认与是否自定义）、`POST /api/skills/easyeda/constraint`（`{"text": "..."}` 保存自定义约束，空内容拒绝，等于默认内容则回退内置默认）、`POST /api/skills/easyeda/constraint/revise`（`{"text": "...", "instruction": "..."}` 让 AI 返回修改稿，不保存）；`/api/bootstrap` 与 `/api/jlc/status` 也会返回 `easyeda_skill`（含 `enabled` / `active`）状态。
+**HTTP 接口**：`GET /api/skills/easyeda/status`、`POST /api/skills/easyeda/toggle`（`{"enabled": true|false}`）、`GET /api/skills/easyeda/constraint`（返回生效全文 `text`、内置只读全文 `builtin_text`、用户补充 `custom_text`、`is_custom`、`chars`、`builtin_chars`、`custom_chars` 与 `sections[]`（三块只读内置内容各自的名称 / 来源 / 字符数 / 原文））、`POST /api/skills/easyeda/constraint`（`{"text": "..."}` 保存用户补充约束，允许为空表示只使用内置内容，上限 60000 字符）、`POST /api/skills/easyeda/constraint/revise`（`{"text": "当前补充约束", "instruction": "..."}` 让 AI 只返回补充约束修改稿，不保存）；`/api/bootstrap` 与 `/api/jlc/status` 也会返回 `easyeda_skill`（含 `enabled` / `active`）状态。
 
 > 详细 API 参考文档见 [`skills/easyeda-api/SKILL.md`](skills/easyeda-api/SKILL.md)。该 Skill 自带的 `scripts/bridge-server.mjs` 仅作为官方文档原样保留，工作台不使用；本地运行不需要 Node.js，也无需 `npm install`。
 
@@ -285,7 +287,8 @@ PCB_Copilot/
 │  ├─ inventory.py           库存工作区后端：清单导入/核对、库存台账、采购入库、导出、立创核验（v0.3）
 │  └─ jlc_snapshot.js        在嘉立创会话中提取 PCB 快照的脚本
 ├─ skills/
-│  └─ easyeda-api/          嘉立创官方 EasyEDA API Skill 文档（工作台用作 AI 画板约束技能；不启动其 Bridge）
+│  ├─ easyeda-api/          嘉立创官方 EasyEDA API Skill 提示词与 API 文档（内置只读；不启动其 Bridge）
+│  └─ lceda-pro-review/     立创EDA专业版工程审查 Skill（v0.3.14 内置只读提示词 + 参考脚本）
 ├─ static/                   前端（原生 HTML/CSS/JS，无构建步骤）
 │  ├─ index.html
 │  ├─ app.css
@@ -300,7 +303,7 @@ PCB_Copilot/
    ├─ changes.json           受控写入的变更记录（状态、前后对比、备份、执行结果）
    ├─ backups/               每次执行/撤销前的工程备份（<变更号>_<时间戳>/）
    ├─ runtime.json           当前服务端口与 PID
-   ├─ captures/              嘉立创原图截图
+   ├─ captures/              v0.3.13 及以前生成的嘉立创原图截图（v0.3.14 起不再自动截图，可删除）
    ├─ exports/               导出的 BOM、报告、核对清单与库存台账
    ├─ tmp/                   临时文件（当前为空）
    ├─ browser_profile/       应用窗口使用的独立浏览器配置目录
@@ -321,7 +324,7 @@ PCB_Copilot/
 - 受控写入执行前会把工程备份到 `data/backups/`；`data/changes.json` 记录每次变更的提议原因、前后值与执行结果（不包含 API Key）。
 - `data/settings.json` 中 API Key 为明文，`data/inventory/立创授权.json` 含立创 OAuth 令牌，请不要把这些文件发给别人；界面中只显示掩码。
 - 重置方法：先运行「停止 PCB Copilot」，再删除 `data\settings.json`（重置 AI 设置）、`data\board_cache.json`（重置板图缓存）或 `data\changes.json` 与 `data\backups\`（清空变更历史与备份），重新启动即可回到默认演示状态。库存数据可单独重置：删除 `data\inventory\` 下的 `库存台账.json`、`核对进度\`、`boms\`、`settings.json`（以及 `立创授权.json` 重新授权），重启后回到空清单/空台账；重置前建议先在工作台里导出库存表备份，或在界面里用「清空台账 / 清空清单」。
-- 导出文件位于 `data/exports/`，截图位于 `data/captures/`，可以从界面里的链接直接查看或复制下载。
+- 导出文件位于 `data/exports/`，旧版嘉立创原图截图位于 `data/captures/`（v0.3.14 起不再新增）；导出文件可从界面里的链接直接查看或复制下载。
 
 ---
 
@@ -391,7 +394,6 @@ v0.2 为全量快照，常规双面板通常在数秒内完成。超大板（上
 | POST | `/api/jlc/disconnect` | 断开当前工作台与嘉立创的挂接（不关闭编辑器进程） |
 | POST | `/api/jlc/sync` | 从嘉立创同步板图快照 |
 | POST | `/api/jlc/action` | 在嘉立创中执行定位操作（如选中器件、高亮网络、适应板框） |
-| POST | `/api/jlc/capture` | 截取嘉立创编辑器当前画面 |
 | GET | `/api/changes` | 受控写入变更列表（最近 30 条，按创建时间倒序） |
 | POST | `/api/changes/<id>/confirm` | 确认执行待确认变更（备份 → MCP 写入 → 保存 → 校验 → 重新同步） |
 | POST | `/api/changes/<id>/cancel` | 取消待确认变更 |
@@ -400,9 +402,9 @@ v0.2 为全量快照，常规双面板通常在数秒内完成。超大板（上
 | POST | `/api/mcp/stop` | 停止托管的嘉立创 MCP 通道 |
 | GET | `/api/skills/easyeda/status` | 内置 EasyEDA 画板约束技能状态（版本、文档规模、是否已启用 / 生效） |
 | POST | `/api/skills/easyeda/toggle` | 启用 / 停用画板约束技能（`{"enabled": true\|false}`），持久化到设置并影响 AI 系统提示词与工具列表 |
-| GET | `/api/skills/easyeda/constraint` | 读取画板约束当前内容、内置默认内容与是否自定义 |
-| POST | `/api/skills/easyeda/constraint` | 保存画板约束内容（`{"text": "..."}`），等于默认内容时回退内置默认 |
-| POST | `/api/skills/easyeda/constraint/revise` | AI 辅助修改画板约束（`{"text": "...", "instruction": "..."}`），只返回修改稿，不保存 |
+| GET | `/api/skills/easyeda/constraint` | 读取画板约束：生效全文、内置只读全文、用户补充内容、`sections[]` 三块只读内置内容与 `is_custom` |
+| POST | `/api/skills/easyeda/constraint` | 保存用户「我的补充约束」（`{"text": "..."}`，允许为空表示只使用内置内容，上限 60000 字符） |
+| POST | `/api/skills/easyeda/constraint/revise` | AI 辅助修改「我的补充约束」（`{"text": "当前补充", "instruction": "..."}`），只返回补充约束修改稿，不改内置内容、不保存 |
 | POST | `/api/ai/chat` | AI 对话（SSE 流式：思考、文本、工具调用、完成事件） |
 | POST | `/api/ai/test` | 测试 AI 连接 |
 | POST | `/api/ai/models` | 拉取模型列表 |
@@ -427,7 +429,6 @@ v0.2 为全量快照，常规双面板通常在数秒内完成。超大板（上
 | POST | `/api/inventory/export/checklist` | 导出核对清单（`format`: `xlsx` 或 `csv`），返回文件 URL |
 | POST | `/api/inventory/export/ledger` | 导出库存台账 Excel（含变动流水工作表），返回文件 URL |
 | POST | `/api/inventory/lcsc/start` | 启动（或复用正在运行的）立创核验后台任务 |
-| GET | `/api/captures/<file>` | 访问嘉立创原图截图 |
 | GET | `/api/exports/<file>` | 访问导出文件 |
 
 ---
@@ -437,7 +438,7 @@ v0.2 为全量快照，常规双面板通常在数秒内完成。超大板（上
 - 后端：Python 3 标准库（`http.server` + `urllib`），无第三方依赖（仅库存工作区读写 `.xlsx` 时用到 `openpyxl`）；线程安全的状态管理。
 - 前端：原生 HTML / CSS / JavaScript，零构建、零框架；所有图形用 Canvas 2D 绘制。
 - 修改前端后无需重启后端（刷新窗口即可）；修改 Python 代码后需要重启服务。
-- 配置项集中在 `core/config.py`；AI 工具定义在 `core/ai.py` 的 `TOOLS` 中（`tools_for_settings` 按技能开关过滤 `easyeda_skill`，`EASYEDA_SKILL_PROMPT` / `EASYEDA_SKILL_DISABLED_PROMPT` 注入画板与审查约束）；嘉立创在编辑器里执行的快照脚本是 `core/jlc_snapshot.js`；MCP 客户端在 `core/mcp.py`；受控写入的提议/校验/备份/确认/撤销逻辑在 `core/server.py`；库存工作区业务（清单导入核对、台账、采购、导出、立创核验与线程安全 `InventoryService`）在 `core/inventory.py`，HTTP 路由在 `core/server.py`，前端渲染与弹窗在 `static/app.js`（`inv*` 函数）与 `static/app.css`（`.inv-*` 样式）。内置 EasyEDA API Skill 的加载 / 文档检索 / 启用开关在 `core/easyeda_skill.py`（纯文档约束，不启动 Bridge），连接中心统一连接卡片与板图 AI 副驾面板顶部的「画板约束技能」开关在 `static/app.js`（`renderConnect` / `renderAiTools` / `renderBoardSide` / `skillDocBlockHtml` / `toggleSkill`），样式为 `static/app.css` 的 `.jlc-unified-*` / `.ai-side-tools` / `.skill-doc-*` / `.skill-toggle` / `.skill-switch`。
+- 配置项集中在 `core/config.py`；AI 工具定义在 `core/ai.py` 的 `TOOLS` 中（`tools_for_settings` 按技能开关过滤 `easyeda_skill`，`EASYEDA_SKILL_PROMPT` / `EASYEDA_SKILL_DISABLED_PROMPT` 与 `builtin_skill_sections()` 负责内置规则 / 两个内置 Skill 提示词的只读拼装（两个 Skill 原文来自 `skills/easyeda-api/SKILL.md` 与 `skills/lceda-pro-review/SKILL.md`）；嘉立创在编辑器里执行的快照脚本是 `core/jlc_snapshot.js`；MCP 客户端在 `core/mcp.py`；受控写入的提议/校验/备份/确认/撤销逻辑在 `core/server.py`；库存工作区业务（清单导入核对、台账、采购、导出、立创核验与线程安全 `InventoryService`）在 `core/inventory.py`，HTTP 路由在 `core/server.py`，前端渲染与弹窗在 `static/app.js`（`inv*` 函数）与 `static/app.css`（`.inv-*` 样式）。内置 EasyEDA API Skill 的加载 / 文档检索 / 启用开关在 `core/easyeda_skill.py`（纯文档约束，不启动 Bridge），连接中心两列并排卡片、只保留矢量分析视图的板图 / AI 副驾面板顶部的「画板约束技能」开关与设置页只读内置 + 补充约束编辑在 `static/app.js`（`renderConnect` / `renderSettings` / `renderAiTools` / `renderBoardSide` / `toggleSkill`），样式为 `static/app.css` 的 `.jlc-unified-*` / `.connect-grid` / `.settings-builtin*` / `.ai-side-tools` / `.skill-toggle` / `.skill-switch`。
 
 **v0.1.0 已实现**：5 个工作区、内置演示板、AI 流式对话 + 工具调用 + 离线演示、多服务商设置、嘉立创打开/挂接/同步/实时 DRC/定位/原图截图、BOM 与报告导出、启动/停止脚本与桌面快捷方式。
 
@@ -470,6 +471,8 @@ v0.2 为全量快照，常规双面板通常在数秒内完成。超大板（上
 **v0.3.12 统一「连接嘉立创」开关并固定按钮尺寸、移除会话行重复连接按钮**：`static/app.js` 用 `connectJlc()` / `disconnectJlc()` 取代原来的 `toggleMcp()` 与 `attachSession()`；点击「连接嘉立创」先 `POST /api/mcp/start` 启动 MCP，再拉取 `/api/jlc/status`，如尚未挂接则自动 `POST /api/jlc/attach` 挂接一个运行中的会话（优先 `headless=false` 的窗口会话）；点击绿色「已连接」时依次 `POST /api/mcp/stop` 与 `POST /api/jlc/disconnect` 完成统一断开，并同步刷新顶栏、总览与连接页；「运行中的会话」列表移除会话行里的「连接」按钮与 `connect-session` 分支，只显示状态徽标（已连接为绿色 `badge green`，未挂接为灰色 `badge gray` 运行中），栏目标题注明「由上方『连接嘉立创』统一连接」；按钮文案改为未连接橙色「连接嘉立创」、连接中「连接中…」、已连接绿色 `.btn.connected`「已连接」（`check` 图标，悬停提示点击断开）、断开中「断开中…」；`static/app.css` 为 `.jlc-unified-card .cc-actions` 设置 `grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto`，前两个主按钮始终等宽（1600×1000 实测均为 300.2×36px），新增 `.btn.connected` 绿色渐变样式与加载指示器，不再出现灰白「断开连接」导致宽度跳变；同步更新 `syncBoard` / 实时 DRC 提示与步骤说明。实测：已连接态点击「已连接」→ 变为橙色「连接嘉立创」，两个主按钮均 300.2px，会话徽标变「运行中」、顶栏变「嘉立创 · 待连接 1」；再点击「连接嘉立创」→ 自动启动 MCP 并挂接会话，按钮变绿色「已连接」（300.2px），会话徽标「已连接」、顶栏「嘉立创 · 已连接」，会话区无可点击连接按钮，控制台无报错。`APP_VERSION` 升至 `0.3.12`，`README.md` 同步更新。
 
 **v0.3.13 连接页竖排整理、铜区逐块小眼睛与设置页画板约束编辑**：① 连接页删除「运行中的会话」整块列表与状态表里的「运行中会话」计数，`.connect-grid` 改为单列，嘉立创 EDA 专业版卡片与 AI 模型接口卡片上下竖排（1600×1000 实测两块宽度均 1420px，JLC 201–745px、AI 761–1553px，可同时看到两块卡片头部与关键字段）；② 分析视图 `#pourLegend` 的 9 块铜区每一行改为可点击按钮，右侧带小眼睛，点击或点眼睛即可单独排除 / 显示该铜区并重绘画布（`S.ui.hiddenPours` 记录 `layer:idx`，`_drawPours()` 跳过被排除铜区的填充、标签与边框，`layers-all-on` 与快照切换会清空排除状态；隐藏整层时图例同样显示层隐藏，点击顶层铜区行会同时恢复顶层）；③ 「当前板图」的 `info-grid` 删除「器件 / 焊盘」「走线 / 过孔」两格，只保留板框尺寸与层数；④ 检查器空状态改为「点选板图上的器件」，AI 定位提示移入 AI 副驾欢迎文案与输入框占位（「直接说『定位 R2』让我帮你定位并高亮器件」）；⑤ 左侧导航在「连接」下方新增「设置」，`renderSettings()` 展示当前画板约束全文（默认 667 字符）并支持手动保存、恢复默认、重新载入；`core/ai.py` 新增 `easyeda_skill_constraint()`（自定义 `skills.easyeda_api.constraint` 优先于 `EASYEDA_SKILL_PROMPT`）与 `revise_easyeda_skill_constraint()`（AI 返回完整修改稿、不自动保存），`core/server.py` 新增 `GET /api/skills/easyeda/constraint`、`POST /api/skills/easyeda/constraint`、`POST /api/skills/easyeda/constraint/revise` 并在 `update_settings()` 持久化约束文本；设置页支持「AI 辅助修改」自然语言生成修改稿。实测：修改保存后 `is_custom=true` 且 AI 接口读到自定义内容，恢复默认保存后回到 667 字符内置默认；AI 辅助修改实际调用 `deepseek-flash` 成功返回修改稿并填入编辑框；铜区点击后画布哈希变化、再次点击恢复；层隐藏联动、控制台无报错；1600×1000 与 1366×768 布局无横向溢出。`APP_VERSION` 升至 `0.3.13`，`README.md`、`CHANGELOG.md` 同步更新。
+
+**v0.3.14 连接页恢复左右两列、只保留分析视图、设置页改为只读内置技能与补充约束**：① 连接页外层改为 `.connect-grid.connect-grid-main` 两列，嘉立创 EDA 专业版统一卡片在左、AI 模型接口卡片在右，两块并排顶部对齐（1600×1000 左列 124–882px / 右列 898–1544px；1366×768 宽 662 / 564px，≤1100px 回退单列），JLC 卡片内部列改为单列纵向排列，最近变更队列整行放下方；② 板图工具栏只保留「分析视图」与「同步板图」，删除「嘉立创原图」切换、「截图」按钮、`#captureImg` / `#captureEmpty`、「嘉立创原图」预览与「重新截取」，后端删除 `POST /api/jlc/capture`、`GET /api/captures/<file>`、`JlcBridge.capture()`、`auto_capture` 设置与同步自动截图，`sync_board()` 不再返回 `capture_url`；③ 删除板图底部 `#inspectorBar` 与 `renderInspector()`（「点选板图上的器件 / 查看审查」提示不再显示），定位、审查统一交 AI 副驾，画布在 1600×1000 下高约 875px；④ 新增 `skills/lceda-pro-review/`，`core/ai.py` 的 `builtin_skill_sections()` 把画板约束内置规则（667 字符）、`EasyEDA API Skill` 提示词原文（20161 字符）、`lceda-pro-review` 提示词原文（4714 字符）三块内置只读文本（合计 25705 字符）与用户补充约束拼接后注入 AI；设置页用深色淡字只读文本框展示三块内置内容（带「内置 · 只读」锁标），下方「我的补充约束」可编辑并可保存 / 清空补充 / 重新载入，「AI 辅助修改」只返回补充约束修改稿不自动保存；`GET /api/skills/easyeda/constraint` 返回 `text / builtin_text / custom_text / is_custom / chars / builtin_chars / custom_chars / sections[]`，`POST` 允许空补充。实测 1600×1000 与 1366×768 连接页并排无横向溢出、无原图 / 截图残留、9 块铜区图例正常、设置页三块只读区 667 / 20161 / 4714 字符且不可编辑、保存补充后 `total=25737`、清空后 `total=25705`、AI 只返回 22 字符补充稿、控制台无报错。`APP_VERSION` 升至 `0.3.14`，`README.md`、`CHANGELOG.md` 同步更新并推送 GitHub。
 
 **后续可以接着做**：
 

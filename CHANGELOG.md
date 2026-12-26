@@ -4,6 +4,14 @@
 > 仓库：https://github.com/B612-shelter/PCB_Copilot
 > 本文件按版本持续记录迭代内容，配合 GitHub 提交历史作为连续开发记录。
 
+## 2026-12-26 · v0.3.14 — 连接页恢复左右两列、板图只保留分析视图并删检查器条、设置页改为只读内置技能 + 可编辑补充约束
+
+- **连接页恢复左右两列（`static/app.js` / `static/app.css`）**：v0.3.13 误做成上下竖排，本版改回两列并排——嘉立创 EDA 专业版统一连接卡片在左列（约 758px 宽，内部状态表 / 按钮 / 本地工程改为单列纵向排列），AI 模型接口卡片在右列（约 646px 宽），两块卡片顶部对齐；「最近变更」队列移到两列下方整行显示（1600×1000 实测左列 124–882px、右列 898–1544px、最近变更 124–1544px，1366×768 两列宽 662 / 564px；≤1100px 才回退单列）。
+- **删除「嘉立创原图」与截图（`static/index.html` / `static/app.js` / `core/server.py` / `core/jlc.py`）**：板图工具栏删除「嘉立创原图」切换按钮与「截图」按钮，只保留单个「分析视图」与「同步板图」；画布删除 `#captureImg` / `#captureEmpty` 及原图加载监听；连接页删除「嘉立创原图」预览区与「重新截取」按钮；全局设置删除「同步时自动截取嘉立创原图」开关与 `jlc.auto_capture` 配置；后端删除 `AppContext.capture()`、`JlcBridge.capture()`、`POST /api/jlc/capture`、`GET /api/captures/<file>` 路由，`sync_board()` 不再自动截图，快照 / 状态不再带 `capture_url`（旧 `data/captures/` 文件留在磁盘，不再新增）。
+- **删除板图底部检查器条（`static/index.html` / `static/app.js`）**：删除 `#inspectorBar` 及其 `renderInspector()`，不再显示「点选板图上的器件 … 查看审查」「AI 解读 / 定位」等冗余操作；器件定位、解读和审查统一在右侧 AI 副驾完成（欢迎文案与输入框仍支持「定位 R2」）。画布区因此向下延伸，1600×1000 下 `#canvasWrap` 高度约 875px。
+- **设置页重构为只读内置 + 可编辑补充（`core/ai.py` / `core/server.py` / `static/app.js` / `static/app.css`）**：新增 `skills/lceda-pro-review/`（把第二个技能 `lceda-pro-review` 的 `SKILL.md` 与参考脚本纳入项目，与原有 `skills/easyeda-api/` 一起作为两个内置 Skill）；`core/ai.py` 新增 `builtin_skill_sections()`，把「画板约束内置规则（`EASYEDA_SKILL_PROMPT`，667 字符）」「EasyEDA API Skill 提示词原文（`skills/easyeda-api/SKILL.md` 去 frontmatter，20161 字符）」「lceda-pro-review 工程审查提示词原文（`skills/lceda-pro-review/SKILL.md` 去 frontmatter，4714 字符）」三块只读内容拼成 `builtin_text`（约 2.57 万字符），不注入 287 篇 API 文档；生效文本 `text = builtin_text + 用户补充约束`。设置页用三个带「内置 · 只读」锁标的深色淡字只读文本框展示（不可编辑），下方「我的补充约束」为唯一可编辑区（默认留空，支持保存 / 清空补充 / 重新载入），`skills.easyeda_api.constraint` 只存用户补充内容；`GET /api/skills/easyeda/constraint` 返回 `text / builtin_text / custom_text / is_custom / chars / builtin_chars / custom_chars / sections[]`，`POST` 允许保存空补充（上限 60000 字符）；`revise_easyeda_skill_constraint()` 系统提示改为只输出补充约束修改稿、不复述内置技能，避免 AI 改动只读部分。
+- **实测**：1600×1000 与 1366×768 连接页两列并排无横向溢出，页面不出现「嘉立创原图 / 截图」；板图工具栏只有「分析视图」+「同步板图」，DOM 中 `#inspectorBar`、`#btnStageCapture`、`#captureImg` 均不存在，9 块铜区图例正常；设置页三块内置区 `readOnly=true`、颜色 `rgb(143,162,188)`（比可编辑区 `rgb(220,231,247)` 更淡）且字数 667 / 20161 / 4714，补充区可编辑；UI 保存补充约束后 `is_custom=true`、`builtin=25705`、`total=25737`，清空保存后回到 `is_custom=false`、`total=25705`；API 实测 AI 辅助修改只返回 22 字符的补充稿（不含内置内容）。浏览器控制台无异常；本地工具「物料核对清单」未改动。`APP_VERSION` 升至 `0.3.14`，`README.md`、`CHANGELOG.md` 同步更新并推送 GitHub。
+
 ## 2026-12-26 · v0.3.13 — 连接页竖排整理、分析视图铜区逐块小眼睛与「设置」画板约束编辑（含 AI 辅助修改）
 
 - **连接页（`static/app.js` / `static/app.css`）**：删除「运行中的会话」整块列表（`sessionRows`、`.session-list`）和状态表里的「运行中会话」计数，会话由「连接嘉立创」自动挂接；`.connect-grid` 改为单列，嘉立创 EDA 专业版连接卡片与 AI 模型接口卡片改为上下竖排（1600×1000 下两块宽 1420px，JLC 位于 201–745px、AI 位于 761–1553px，可同时看到两块卡片头部与关键字段）；页面文案同步说明画板约束内容在「设置」中管理。

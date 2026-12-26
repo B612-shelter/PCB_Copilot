@@ -1065,7 +1065,6 @@ def normalize_jlc_raw(
         "poured_count": int(raw.get("poured_count") or 0),
         "arc_count": raw_arc_count,
         "drc": drc,
-        "capture_url": None,
         "notes": [],
     }
     if tracks_total > len(tracks):

@@ -128,14 +128,12 @@
     view: 'overview',
     viewer: null,
     ui: {
-      viewMode: 'analysis',
       changes: { byId: {}, order: [] },
       changeBusy: {},
       mcpBusy: false,
       launching: false,
       skillBusy: false,
       syncing: false,
-      capturing: false,
       sendingSettings: false,
       chat: [],
       streaming: false,
@@ -150,7 +148,7 @@
       netQuery: '',
       layers: { 1: true, 2: true, silk: true, outline: true, drc: true },
       hiddenPours: {},
-      constraint: { loaded: false, loading: false, text: '', default_text: '', is_custom: false, busy: false, aiBusy: false, aiInstruction: '', aiNotice: '', error: '' },
+      constraint: { loaded: false, loading: false, text: '', saved_text: '', is_custom: false, sections: [], builtin_chars: 0, total_chars: 0, busy: false, aiBusy: false, aiInstruction: '', aiNotice: '', aiError: '', error: '' },
       selectedViolationId: null,
       bomQuery: '',
       bomFilter: 'all',
@@ -179,7 +177,6 @@
       projectPicking: false,
       connectAiTest: null,
       dragged: false,
-      captureBust: Date.now(),
       toolRefreshTimer: null,
       syncPromise: null,
     },
@@ -1366,7 +1363,6 @@
     S.board.connected = !!state.connected;
     if (state.ai_configured !== undefined && S.settings) S.settings.ai.configured = !!state.ai_configured;
     const snap = getSnap();
-    if (snap && state.capture_url && !snap.capture_url && snap.source !== 'demo') snap.capture_url = state.capture_url;
     const f = state.focus;
     if (f && f.ts) {
       const isNew = f.ts > prevFocusTs + 0.0005 || prevFocusTs === 0;
@@ -1385,7 +1381,6 @@
     updateTopbar();
     if (snap) {
       renderBoardSide();
-      renderInspector();
       renderAiChrome();
       updateCanvasChrome();
     }
@@ -1399,15 +1394,12 @@
     S.board.focusAppliedTs = getState().focus?.ts || 0;
     S.ui.selectedViolationId = null;
     S.ui.hiddenPours = {};
-    S.ui.captureBust = Date.now();
-    if (snap.source === 'demo') S.ui.viewMode = 'analysis';
     if (S.viewer) {
       S.viewer.state = S.board.state;
       S.viewer.setSnapshot(snap, { fit });
     }
     renderAllViews();
     renderBoardSide();
-    renderInspector();
     renderAiChrome();
     renderWelcome();
     updateCanvasChrome();
@@ -1429,7 +1421,6 @@
       }
       renderAllViews();
       renderBoardSide();
-      renderInspector();
       renderAiChrome();
       updateCanvasChrome();
       updateTopbar();
@@ -1619,7 +1610,7 @@
     };
     const steps = [
       step('连接嘉立创', '本机 CLI 会话', connected, true),
-      step('同步板图', '快照 + 原图画面', !isDemo && !stale, connected && (isDemo || stale)),
+      step('同步板图', '快照 + 铺铜重绘', !isDemo && !stale, connected && (isDemo || stale)),
       step('理解板图', '器件 · 网络 · BOM', true, false),
       step('审查与问答', 'DRC + AI 副驾', S.ui.chat.length > 0, !nextAssigned),
       step('迭代修改', '回到嘉立创落地', false, false),
@@ -2023,49 +2014,9 @@
     renderPourLegend();
   }
 
-  function renderInspector() {
-    const el = $('#inspectorBar');
-    if (!el) return;
-    const snap = getSnap();
-    if (!snap) { el.innerHTML = ''; return; }
-    const state = getState();
-    const stats = snap.stats || {};
-    const sel = getComp(state.selected_component);
-    if (!sel) {
-      const hi = state.highlighted_net;
-      el.innerHTML = `<div class="insp-empty">
-        <div class="insp-empty-ico">${icon('cpu')}</div>
-        <div class="insp-empty-text">
-          <div class="insp-empty-title">${hi ? `正在高亮网络 <span class="mono" style="color:#ffd29e">${esc(hi)}</span>` : '点选板图上的器件'}</div>
-          <div class="insp-empty-sub">当前板图 ${stats.components ?? 0} 个器件 · ${stats.nets ?? 0} 个网络 · ${stats.tracks ?? 0} 段走线${hi ? ' · 再次点击网络可取消高亮' : ' · 双击器件可聚焦放大'}</div>
-        </div>
-        <div class="insp-actions">
-          ${hi ? `<button class="btn ghost sm" type="button" data-action="clear-focus">${icon('x')}清除高亮</button>` : `<button class="btn ghost sm" type="button" data-action="go-review">${icon('review')}查看审查</button>`}
-        </div>
-      </div>`;
-      return;
-    }
-    const pads = sel.pads || [];
-    const nets = unique(pads.map((p) => p.net));
-    const hi = state.highlighted_net;
-    const layerText = Number(sel.layer) === 2 ? '底层' : Number(sel.layer) === 1 ? '顶层' : `层 ${sel.layer ?? '—'}`;
-    const netChips = nets.slice(0, 5).map((n) => `<button type="button" class="insp-net ${hi === n ? 'active' : ''}" data-insp-net="${esc(n)}" style="--net-c:${netColor(n, getNet(n))}" title="点击高亮网络 ${esc(n)}">${esc(n)}</button>`).join('') + (nets.length > 5 ? `<span class="faint" style="font-size:10.5px">+${nets.length - 5}</span>` : '');
-    el.innerHTML = `
-      <div class="insp-badge">${esc(sel.designator || '?')}</div>
-      <div class="insp-main">
-        <div class="insp-title"><span class="insp-value" title="${esc(sel.value || sel.name || '')}">${esc(sel.value || sel.name || '—')}</span><span class="insp-fp">${esc(sel.footprint || '—')}</span></div>
-        <div class="insp-sub"><span>${layerText}</span><span class="dotsep">·</span>${compKindLabel(sel) ? `<span>${esc(compKindLabel(sel))}</span><span class="dotsep">·</span>` : ''}<span>${pads.length} 焊盘</span><span class="dotsep">·</span><span>(${milToMm(sel.x)}, ${milToMm(sel.y)}) mm</span><span class="dotsep">·</span><span>旋转 ${Math.round(Number(sel.rotation) || 0)}°</span></div>
-      </div>
-      <div class="insp-nets">${nets.length ? `<span class="insp-net-label">网络</span>${netChips}` : '<span class="insp-net-label">未分配网络</span>'}</div>
-      <div class="insp-actions">
-        <button class="btn primary sm" type="button" data-action="insp-ai" title="让 AI 解读这个器件">${icon('sparkles')}AI 解读</button>
-        <button class="btn ghost sm" type="button" data-action="insp-locate" title="选中并在嘉立创 EDA 中定位">${icon('command')}定位</button>
-        <button class="icon-btn" type="button" data-action="clear-focus" title="清除选中">${icon('x')}</button>
-      </div>`;
-  }
-
-  // ========================================================================
-  // 画布周边 UI / 模式切换
+  // ==========================================================================
+  // 画布周边 UI
+  // ==========================================================================
   // ========================================================================
   function updateHudText() {
     const v = S.viewer, snap = getSnap();
@@ -2138,33 +2089,11 @@
     const src = sourceInfo();
     const chip = $('#canvasSourceChip');
     if (chip) {
-      const isCapture = S.ui.viewMode === 'capture';
       chip.className = `canvas-source-chip ${src.cls}`;
-      chip.innerHTML = `<span class="dot"></span><b>${esc(snap.board || '未命名')}</b><span class="sep">·</span><span>${isCapture ? '嘉立创 EDA 原图' : `${esc(src.text)} · 分析重绘`}</span>`;
-    }
-    const mode = S.ui.viewMode;
-    $$('#viewModeSeg button').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
-    const wrap = $('#canvasWrap');
-    if (wrap) wrap.classList.toggle('capture-mode', mode === 'capture');
-    const cv = $('#pcbCanvas'), img = $('#captureImg'), ce = $('#captureEmpty');
-    const cap = snap.capture_url && snap.source !== 'demo' ? `${snap.capture_url}${snap.capture_url.includes('?') ? '&' : '?'}t=${S.ui.captureBust}` : '';
-    if (mode === 'capture') {
-      if (cv) cv.classList.add('hidden');
-      if (cap && img) {
-        ce?.classList.add('hidden');
-        img.classList.remove('hidden');
-        if (img.dataset.cur !== cap) { img.dataset.cur = cap; img.src = cap; }
-      } else {
-        img?.classList.add('hidden');
-        ce?.classList.remove('hidden');
-      }
-    } else {
-      cv?.classList.remove('hidden');
-      img?.classList.add('hidden');
-      ce?.classList.add('hidden');
+      chip.innerHTML = `<span class="dot"></span><b>${esc(snap.board || '未命名')}</b><span class="sep">·</span><span>${esc(src.text)} · 分析重绘</span>`;
     }
     const note = $('#stageModeNote');
-    if (note) note.textContent = mode === 'capture' ? '嘉立创 EDA 原始渲染 · 仅作参考' : '实时重绘 · 可点选 / 高亮 / 标注';
+    if (note) note.textContent = '实时重绘 · 可点选 / 高亮 / 标注';
     renderPourLegend();
     updateHudText();
   }
@@ -2179,7 +2108,7 @@
   function handleCanvasHover(hover, pt) {
     const snap = getSnap(), v = S.viewer;
     if (!snap || !v) return;
-    if (pt && S.ui.viewMode === 'analysis') {
+    if (pt) {
       const w = v.screenToWorld(pt.x, pt.y);
       const b = snap.bounds || { minX: 0, minY: 0 };
       const hc = $('#hudCoords');
@@ -2187,7 +2116,7 @@
     }
     const tt = $('#canvasTooltip');
     if (!tt) return;
-    if (!hover || S.ui.viewMode !== 'analysis' || !pt) { tt.classList.add('hidden'); return; }
+    if (!hover || !pt) { tt.classList.add('hidden'); return; }
     let html = '';
     if (hover.kind === 'comp') {
       const c = hover.comp;
@@ -2496,10 +2425,7 @@
         <button class="btn ghost sm" type="button" data-action="open-project" data-index="${i}">打开</button>
       </div>`).join('') : `<div class="notice">${icon('info')}<span>没有扫描到本地工程。可点顶部「打开本地工程…」直接选择 .eprj3 工程文件，或在“设置 → 嘉立创 EDA”里添加工程目录。</span></div>`;
 
-    const previewHtml = snap.capture_url && snap.source !== 'demo'
-      ? `<div class="capture-preview"><img src="${esc(snap.capture_url)}?t=${S.ui.captureBust}" alt="嘉立创 EDA 原图"><div class="capture-preview-bar"><span>最近截取 · 由嘉立创 EDA 实时渲染</span><button class="btn ghost sm" type="button" data-action="capture-now">${icon('camera')}重新截取</button></div></div>`
-      : `<div class="notice info">${icon('camera')}<span>同步板图时会自动截取一张嘉立创 EDA 原始渲染画面，用于板图工作台的“嘉立创原图”视图。${installed ? '' : ' 当前未检测到嘉立创 EDA，请先检查安装路径。'}</span></div>`;
-
+    
     const jlcBadge = connected ? '<span class="badge teal">已连接</span>' : (installed ? `<span class="badge amber">v${esc(jlc.version || '—')} · 已安装</span>` : '<span class="badge gray">未检测到</span>');
     const cliBadge = connected ? '<span class="badge teal">已连接</span>' : (installed ? '<span class="badge green">已就绪</span>' : '<span class="badge gray">未检测到</span>');
     const mcpBadge = mcpRunning ? '<span class="badge teal">运行中</span>' : (mcp.installed ? '<span class="badge gray">未启动</span>' : '<span class="badge amber">未检测到嘉立创</span>');
@@ -2511,7 +2437,7 @@
         <div>
           <div class="eyebrow">Connections</div>
           <h1 class="page-title">连接中心</h1>
-          <p class="page-sub">嘉立创EDA 的 CLI 与 MCP 是同一套本地连接，统一在这里管理；下方是兼容 OpenAI 的 AI 接口。画板约束技能的启用开关在板图工作区 AI 副驾面板，约束内容在左侧「设置」里编辑。</p>
+          <p class="page-sub">左侧是嘉立创 EDA 专业版的统一连接（CLI 与 MCP 是同一套连接），右侧是 AI 模型接口。画板约束技能的启用开关在板图工作区 AI 副驾面板，内置技能提示词与补充约束在左侧「设置」里查看 / 编辑。</p>
         </div>
         <div class="page-actions">
           <button class="btn ghost" type="button" data-action="refresh-jlc">${icon('refresh')}刷新状态</button>
@@ -2519,14 +2445,15 @@
         </div>
       </div>
 
-<!-- 嘉立创 EDA 统一连接卡片：CLI + MCP 是同一套连接 -->
+<div class="connect-grid connect-grid-main">
+      <!-- 左列：嘉立创 EDA 统一连接卡片：CLI + MCP 是同一套连接 -->
       <div class="card connect-card jlc-unified-card">
         <div class="cc-head">
           <div class="cc-ico jlc">${icon('plug')}</div>
           <div class="cc-head-main">
             <div class="cc-kicker">CONNECTOR 01 · JLCEDA</div>
             <div class="cc-title">嘉立创 EDA 专业版 ${jlcBadge}</div>
-            <div class="cc-desc">同一条嘉立创连接：CLI 负责读取工程快照、挂接会话、定位与截图；MCP 是同一个 <span class="mono">lceda-pro</span> 程序的 <span class="mono">--mcp http</span> 模式，供 AI 查询 API 文档、调用只读命令与受控写入，不再拆成两条通道。EasyEDA 画板约束技能在板图工作区 AI 副驾面板开关、在左侧「设置」里编辑内容，只约束 AI 画板与审查，不参与嘉立创连接。</div>
+            <div class="cc-desc">同一条嘉立创连接：CLI 负责读取工程快照、挂接会话、选中器件与高亮网络；MCP 是同一个 <span class="mono">lceda-pro</span> 程序的 <span class="mono">--mcp http</span> 模式，供 AI 查询 API 文档、调用只读命令与受控写入，不再拆成两条通道。EasyEDA 画板约束技能在板图工作区 AI 副驾面板开关、在左侧「设置」里查看内置提示词并编辑补充约束，只约束 AI 画板与审查，不参与嘉立创连接。</div>
           </div>
         </div>
 
@@ -2558,20 +2485,16 @@
             <div class="channel-tools">${mcpToolsHtml || `<span class="hint">${mcpRunning ? 'MCP 已启动，等待返回工具清单。' : 'MCP 尚未启动；首次调用 AI 工具时会自动启动，也可以点上方「连接嘉立创」。'}</span>`}</div>
           </div>
 
-          <!-- 右栏：本地工程与原图 -->
+          <!-- 本地工程 -->
           <div class="jlc-col">
             <div class="cc-section-label">本地工程 <button class="card-link" type="button" data-action="open-projects" style="padding:0">查看全部 ${icon('arrow-right')}</button></div>
             <div class="project-list">${projectRows}</div>
-
-            <div class="cc-section-label">嘉立创原图 <span>${snap.capture_url && snap.source !== 'demo' ? '最近一次截取' : '同步后自动生成'}</span></div>
-            ${previewHtml}
           </div>
         </div>
       </div>
 
-      <div class="connect-grid">
-        <!-- AI 接口 -->
-        <div class="card connect-card">
+      <!-- 右列：AI 接口 -->
+      <div class="card connect-card connect-card-ai">
           <div class="cc-head">
             <div class="cc-ico ai">${icon('sparkles')}</div>
             <div class="cc-head-main">
@@ -2609,24 +2532,24 @@
             <div class="prompt-card" style="cursor:default;transform:none"><div class="prompt-ico">${icon('sparkles')}</div><div class="prompt-main"><div class="prompt-title">3 · 在板图里问 AI</div><div class="prompt-desc">AI 会选中器件、高亮网络，并把动作同步到嘉立创编辑器</div></div></div>
           </div>
         </div>
+      </div>
 
-        <!-- 最近变更 -->
-        <div class="card connect-card">
-          <div class="cc-head">
-            <div class="cc-ico chg">${icon('edit')}</div>
-            <div class="cc-head-main">
-              <div class="cc-kicker">CONTROLLED WRITE · REVIEW QUEUE</div>
-              <div class="cc-title">最近变更 <span class="badge gray">${S.ui.changes.order.length} 条</span></div>
-              <div class="cc-desc">AI 只能生成“待确认”变更；点击「确认执行」后工作台会先备份工程，再通过受控写入通道写入嘉立创、调用保存并校验，最后重新同步板图。已执行的变更可撤销一次。</div>
-            </div>
+      <!-- 最近变更（整行） -->
+      <div class="card connect-card connect-changes-card">
+        <div class="cc-head">
+          <div class="cc-ico chg">${icon('edit')}</div>
+          <div class="cc-head-main">
+            <div class="cc-kicker">CONTROLLED WRITE · REVIEW QUEUE</div>
+            <div class="cc-title">最近变更 <span class="badge gray">${S.ui.changes.order.length} 条</span></div>
+            <div class="cc-desc">AI 只能生成“待确认”变更；点击「确认执行」后工作台会先备份工程，再通过受控写入通道写入嘉立创、调用保存并校验，最后重新同步板图。已执行的变更可撤销一次。</div>
           </div>
-          <div class="change-history">${changesHtml}</div>
         </div>
+        <div class="change-history">${changesHtml}</div>
       </div>
 
       <div class="connect-steps">
         <div class="cstep"><div class="cstep-num">01</div><div><div class="cstep-title">打开嘉立创工程</div><div class="cstep-desc">启动嘉立创 EDA 专业版并打开一个 .eprj3 工程，或直接点「打开本地工程…」选择工程文件；没有现成工程也可以“打开示例工程”体验完整流程。</div></div></div>
-        <div class="cstep"><div class="cstep-num">02</div><div><div class="cstep-title">连接嘉立创并同步板图</div><div class="cstep-desc">在连接中心点「连接嘉立创」统一挂接运行中的会话；到板图工作区点「同步板图」，工作台通过官方 CLI 读取器件、焊盘、网络、走线与 DRC，同时截取一张嘉立创原图用于对照。</div></div></div>
+        <div class="cstep"><div class="cstep-num">02</div><div><div class="cstep-title">连接嘉立创并同步板图</div><div class="cstep-desc">在连接中心点「连接嘉立创」统一挂接运行中的会话；到板图工作区点「同步板图」，工作台通过官方 CLI 读取器件、焊盘、网络、走线、铺铜与 DRC，并在分析视图里实时重绘。</div></div></div>
         <div class="cstep"><div class="cstep-num">03</div><div><div class="cstep-title">与 AI 副驾协作</div><div class="cstep-desc">在板图右侧提问，AI 会自动选中器件、高亮网络、运行 DRC，并给出可执行的审查与改进建议。</div></div></div>
       </div>
     </div>`;
@@ -2635,9 +2558,9 @@
   // ========================================================================
   // 设置 · 画板约束技能内容
   // ========================================================================
-  function constraintState() {
+function constraintState() {
     if (!S.ui.constraint) {
-      S.ui.constraint = { loaded: false, loading: false, text: '', saved_text: '', default_text: '', is_custom: false, busy: false, aiBusy: false, aiInstruction: '', aiNotice: '', aiError: '', error: '' };
+      S.ui.constraint = { loaded: false, loading: false, text: '', saved_text: '', is_custom: false, sections: [], builtin_chars: 0, total_chars: 0, busy: false, aiBusy: false, aiInstruction: '', aiNotice: '', aiError: '', error: '' };
     }
     return S.ui.constraint;
   }
@@ -2647,7 +2570,8 @@
     const cnt = $('#constraintCount');
     if (cnt) {
       const dirty = st.loaded && (st.text || '').trim() !== (st.saved_text || '').trim();
-      cnt.innerHTML = `<span>${st.text.length} 字符 · ${st.is_custom ? '自定义内容' : '内置默认'}</span>${dirty ? '<b class="constraint-dirty">有未保存修改</b>' : ''}`;
+      const stateText = st.text.trim() ? '已填写补充约束' : '未填写补充约束';
+      cnt.innerHTML = `<span>${st.text.length} 字符 · ${stateText}</span>${dirty ? '<b class="constraint-dirty">有未保存修改</b>' : ''}`;
     }
   }
 
@@ -2661,10 +2585,13 @@
     try {
       const res = await apiGet('/api/skills/easyeda/constraint');
       if (!res || !res.ok || !res.constraint) throw new Error((res && res.error && res.error.message) || '读取画板约束失败');
-      st.text = res.constraint.text || '';
+      const c = res.constraint;
+      st.sections = Array.isArray(c.sections) ? c.sections : [];
+      st.text = c.custom_text || '';
       st.saved_text = st.text;
-      st.default_text = res.constraint.default_text || '';
-      st.is_custom = !!res.constraint.is_custom;
+      st.is_custom = !!c.is_custom;
+      st.builtin_chars = c.builtin_chars || 0;
+      st.total_chars = c.chars || 0;
       st.loaded = true;
     } catch (err) {
       st.error = err.message || String(err);
@@ -2672,6 +2599,19 @@
       st.loading = false;
       if (S.view === 'settings') renderSettings();
     }
+  }
+
+  function builtinSectionHtml(sec) {
+    const height = sec.chars > 12000 ? 238 : (sec.chars > 2000 ? 204 : 132);
+    const missing = !!sec.missing;
+    const text = missing ? '（未找到该内置技能的提示词文件）' : (sec.text || '');
+    return `<div class="settings-builtin ${missing ? 'missing' : ''}">
+      <div class="settings-builtin-head">
+        <div class="settings-builtin-title"><span class="builtin-lock">${icon('lock')}内置 · 只读</span><b>${esc(sec.name || '')}</b></div>
+        <span class="settings-builtin-meta">${esc(sec.role || '')} · ${sec.chars || 0} 字符 · <span class="mono">${esc(sec.source || '')}</span></span>
+      </div>
+      <textarea class="settings-textarea readonly" readonly tabindex="-1" aria-readonly="true" spellcheck="false" data-builtin="${esc(sec.id || '')}" style="height:${height}px">${esc(text)}</textarea>
+    </div>`;
   }
 
   function renderSettings() {
@@ -2685,12 +2625,12 @@
     const skillBadge = !installed
       ? '<span class="badge red">未找到技能文档</span>'
       : (enabled ? '<span class="badge green">已启用</span>' : '<span class="badge gray">已停用</span>');
-    const modeBadge = st.is_custom ? '<span class="badge copper">自定义内容</span>' : '<span class="badge gray">内置默认</span>';
+    const modeBadge = st.is_custom ? '<span class="badge copper">已添加补充约束</span>' : '<span class="badge gray">仅使用内置内容</span>';
     const head = `<div class="page-head">
         <div>
           <div class="eyebrow">Settings</div>
           <h1 class="page-title">设置</h1>
-          <p class="page-sub">画板约束技能的内容与本地工作台配置。当前先提供「画板约束」的管理：可手动编辑保存，也可以让 AI 辅助修改。</p>
+          <p class="page-sub">画板约束技能：内置规则与两个内置 Skill 的提示词只读展示，下面「我的补充约束」可以自己编辑保存，也可以让 AI 辅助修改。</p>
         </div>
       </div>`;
 
@@ -2706,29 +2646,37 @@
       const busy = !!(st.busy || st.aiBusy);
       const aiNoticeHtml = st.aiNotice ? `<div class="notice ok" style="margin-top:10px">${icon('check')}<span>${esc(st.aiNotice)}</span></div>` : '';
       const aiErrorHtml = st.aiError ? `<div class="notice danger" style="margin-top:10px">${icon('alert')}<span>${esc(st.aiError)}</span></div>` : '';
+      const sectionsHtml = (st.sections || []).map(builtinSectionHtml).join('');
+      const missingSections = (st.sections || []).filter((s) => s.missing);
       content = `<div class="card settings-card">
         <div class="cc-head">
           <div class="cc-ico ai">${icon('sparkles')}</div>
           <div class="cc-head-main">
             <div class="cc-kicker">SETTINGS 01 · SKILL CONSTRAINT</div>
             <div class="cc-title">画板约束 ${skillBadge} ${modeBadge}</div>
-            <div class="cc-desc">这里是 EasyEDA 画板约束技能的内容，会作为系统约束发给 AI 副驾，只约束 AI 的画板与审查行为，不负责连接嘉立创 EDA、不启动 Bridge。修改后点「保存修改」立即生效；官方 API 文档 <span class="mono">skills/easyeda-api/SKILL.md</span> 仍保持只读，供 AI 按需检索。</div>
+            <div class="cc-desc">内置内容 = 画板约束规则 + 两个内置 Skill 的提示词原文（<span class="mono">EasyEDA API Skill</span>、<span class="mono">lceda-pro-review</span> 工程审查），全部只读、不可修改，会随每次 AI 对话发送给 AI 副驾（只约束 AI 画板与审查，不负责连接嘉立创 EDA、不启动 Bridge）。下方的「我的补充约束」是你自己额外添加的内容，可编辑保存，也可以让 AI 只改这一段。</div>
           </div>
         </div>
         ${!installed ? `<div class="notice warn" style="margin-bottom:10px">${icon('alert')}<span>未找到 <span class="mono">skills/easyeda-api/SKILL.md</span>，技能目前不会生效；请先确认技能目录完整。</span></div>` : ''}
-        <div class="settings-editor-head"><span>约束内容</span><span id="constraintCount"></span></div>
-        <textarea id="constraintEditor" class="settings-textarea" spellcheck="false" ${busy ? 'disabled' : ''}>${esc(st.text)}</textarea>
+        ${missingSections.length ? `<div class="notice warn" style="margin-bottom:10px">${icon('alert')}<span>有内置技能提示词文件缺失：${missingSections.map((s) => esc(s.source || s.name || '')).join('、')}；缺失部分不会注入 AI。</span></div>` : ''}
+
+        <div class="cc-section-label">内置内容 <span>只读 · 无法修改 · 共 ${st.builtin_chars || 0} 字符</span></div>
+        <div class="settings-builtin-list">${sectionsHtml}</div>
+
+        <div class="cc-section-label">我的补充约束 <span>可编辑 · 保存后追加在内置内容之后</span></div>
+        <div class="settings-editor-head"><span>你自己额外添加的画板 / 审查约束（留空表示只使用上方内置内容）</span><span id="constraintCount"></span></div>
+        <textarea id="constraintEditor" class="settings-textarea" spellcheck="false" placeholder="例如：审查时优先检查 DC-DC 电源走线宽度；每个风险都要给出依据、修改方法和验证方式。" ${busy ? 'disabled' : ''}>${esc(st.text)}</textarea>
         <div class="cc-actions settings-actions">
-          <button class="btn primary ${st.busy ? 'loading' : ''}" type="button" data-action="constraint-save" ${busy ? 'disabled' : ''}>${icon('check')}${st.busy ? '保存中…' : '保存修改'}</button>
-          <button class="btn ghost" type="button" data-action="constraint-reset" ${busy ? 'disabled' : ''}>${icon('rotate')}恢复默认</button>
+          <button class="btn primary ${st.busy ? 'loading' : ''}" type="button" data-action="constraint-save" ${busy ? 'disabled' : ''}>${icon('check')}${st.busy ? '保存中…' : '保存补充约束'}</button>
+          <button class="btn ghost" type="button" data-action="constraint-reset" ${busy ? 'disabled' : ''}>${icon('rotate')}清空补充</button>
           <button class="btn ghost" type="button" data-action="constraint-reload" ${busy ? 'disabled' : ''}>${icon('refresh')}重新载入</button>
         </div>
 
-        <div class="cc-section-label">AI 辅助修改 <span>用自然语言描述改动，AI 生成新的约束稿</span></div>
-        <textarea id="constraintAiInput" class="settings-textarea sm" spellcheck="false" placeholder="描述你想怎么改，例如：审查时优先检查电源走线宽度；把风险等级分为高 / 中 / 低；增加对去耦电容布局的检查…" ${st.aiBusy ? 'disabled' : ''}>${esc(st.aiInstruction)}</textarea>
+        <div class="cc-section-label">AI 辅助修改 <span>只修改「我的补充约束」，不动上方内置技能提示词</span></div>
+        <textarea id="constraintAiInput" class="settings-textarea sm" spellcheck="false" placeholder="描述你想在补充约束里增加 / 调整什么，例如：增加一条——审查时优先检查电源走线与去耦电容布局，并按高 / 中 / 低给出风险等级…" ${st.aiBusy ? 'disabled' : ''}>${esc(st.aiInstruction)}</textarea>
         <div class="cc-actions settings-actions">
           <button class="btn primary ${st.aiBusy ? 'loading' : ''}" type="button" data-action="constraint-ai" ${(st.aiBusy || st.busy) ? 'disabled' : ''}>${icon('sparkles')}${st.aiBusy ? 'AI 正在修改…' : 'AI 辅助修改'}</button>
-          <span class="settings-ai-note">${aiConfigured ? 'AI 只生成修改稿，不会直接保存；生成后请核对编辑框内容，再点「保存修改」生效。' : '尚未配置 AI 接口：可以先手动编辑保存，或到「连接」配置 AI 后再用 AI 辅助修改。'}</span>
+          <span class="settings-ai-note">${aiConfigured ? 'AI 只生成「我的补充约束」修改稿，不会改动内置技能提示词，也不会自动保存；生成后请核对编辑框内容，再点「保存补充约束」生效。' : '尚未配置 AI 接口：可以先手动编辑保存，或到「连接」配置 AI 后再用 AI 辅助修改。'}</span>
         </div>
         ${aiErrorHtml}${aiNoticeHtml}
       </div>`;
@@ -2740,24 +2688,25 @@
   async function saveConstraint() {
     const st = constraintState();
     if (st.busy || st.aiBusy) return;
-    const text = (st.text || '').trim();
-    if (!text) { toast('画板约束内容不能为空；如需恢复内置默认，请先点「恢复默认」。', 'warn', 4200); return; }
     st.busy = true;
     st.aiError = '';
     renderSettings();
     try {
       const res = await apiPost('/api/skills/easyeda/constraint', { text: st.text });
       if (!res || !res.ok) throw new Error((res && res.error && res.error.message) || '保存失败');
-      st.text = res.constraint.text || '';
+      const c = res.constraint || {};
+      st.sections = Array.isArray(c.sections) ? c.sections : st.sections;
+      st.text = c.custom_text || '';
       st.saved_text = st.text;
-      st.default_text = res.constraint.default_text || st.default_text;
-      st.is_custom = !!res.constraint.is_custom;
+      st.is_custom = !!c.is_custom;
+      st.builtin_chars = c.builtin_chars || st.builtin_chars;
+      st.total_chars = c.chars || st.total_chars;
       if (res.skill) S.jlc = { ...S.jlc, easyeda_skill: res.skill };
       if (res.settings) S.settings = res.settings;
       st.aiNotice = '';
-      toast('画板约束已保存并生效', 'success', 3200);
+      toast(st.text.trim() ? '补充约束已保存并生效' : '已清空补充约束，仅使用内置内容', 'success', 3200);
     } catch (err) {
-      toast('保存画板约束失败：' + (err.message || String(err)), 'error', 4800);
+      toast('保存补充约束失败：' + (err.message || String(err)), 'error', 4800);
     } finally {
       st.busy = false;
       if (S.view === 'settings') renderSettings();
@@ -2766,10 +2715,9 @@
 
   function resetConstraint() {
     const st = constraintState();
-    if (!st.default_text) return;
-    st.text = st.default_text;
+    st.text = '';
     st.aiError = '';
-    st.aiNotice = '已填入内置默认内容，点击「保存修改」后生效。';
+    st.aiNotice = '已清空「我的补充约束」，点击「保存补充约束」后生效；上方内置内容不受影响。';
     renderSettings();
   }
 
@@ -2777,7 +2725,7 @@
     const st = constraintState();
     if (st.aiBusy || st.busy) return;
     const instruction = (st.aiInstruction || '').trim();
-    if (!instruction) { toast('请先在「AI 辅助修改」里描述你想怎么修改画板约束。', 'warn', 3800); return; }
+    if (!instruction) { toast('请先在「AI 辅助修改」里描述你想怎么修改补充约束。', 'warn', 3800); return; }
     st.aiBusy = true;
     st.aiError = '';
     st.aiNotice = '';
@@ -2786,8 +2734,8 @@
       const res = await apiPost('/api/skills/easyeda/constraint/revise', { text: st.text, instruction });
       if (!res || !res.ok) throw new Error((res && res.error && res.error.message) || 'AI 辅助修改失败');
       st.text = res.text || '';
-      st.aiNotice = 'AI 已生成修改稿并填入上方编辑框；请核对内容，再点击「保存修改」生效。';
-      toast('AI 已生成修改稿，请核对后保存', 'success', 4200);
+      st.aiNotice = 'AI 已生成「我的补充约束」修改稿并填入上方编辑框；请核对内容，再点击「保存补充约束」生效。内置技能提示词未改动。';
+      toast('AI 已生成补充约束修改稿，请核对后保存', 'success', 4200);
     } catch (err) {
       const e = err.payload && err.payload.error;
       const msg = (e && e.message) || err.message || String(err);
@@ -3563,7 +3511,7 @@
     S.ui.selectedViolationId = id;
     if (v.x != null && v.y != null && S.viewer) S.viewer.flyToPoint(v.x, v.y, { scale: 1.9, pulseR: 200 });
     if (v.designator && getComp(v.designator)) handleCanvasSelect(v.designator);
-    else { renderBoardSide(); renderInspector(); }
+    else renderBoardSide();
     if (S.viewer) S.viewer._scheduleDraw();
   }
 
@@ -3578,7 +3526,7 @@
     setTimeout(() => {
       if (v.x != null && v.y != null && S.viewer) S.viewer.flyToPoint(v.x, v.y, { scale: 1.9, pulseR: 200 });
       if (v.designator && getComp(v.designator)) handleCanvasSelect(v.designator);
-      else { renderBoardSide(); renderInspector(); }
+      else renderBoardSide();
       if (S.viewer) S.viewer._scheduleDraw();
     }, wasBoard ? 30 : 140);
   }
@@ -3594,7 +3542,7 @@
   }
 
   // ========================================================================
-  // 嘉立创同步 / 截图 / 工程
+  // 嘉立创同步 / 工程
   // ========================================================================
   function showStageLoading(show, title, sub) {
     const el = $('#stageLoading');
@@ -3651,7 +3599,7 @@
     }
     S.ui.syncing = true;
     if (goBoard && S.view !== 'board') setView('board');
-    showStageLoading(true, '正在从嘉立创同步板图…', '读取器件、焊盘、网络、走线与 DRC 数据');
+    showStageLoading(true, '正在从嘉立创同步板图…', '读取器件、焊盘、网络、走线、铺铜与 DRC 数据');
     syncBoardLoadingUI();
     if (S.view === 'board') { renderBoardSide(); }
     try {
@@ -3661,8 +3609,7 @@
       showStageLoading(false);
       S.board.snapshot = res.board.snapshot;
       S.board.state = { ...S.board.state, ...res.board.state };
-      // 同步完成后默认回到分析视图，便于直接查看铺铜 / 器件 / 网络；嘉立创原图仍可手动切换
-      S.ui.viewMode = 'analysis';
+      // 同步完成后直接进入分析视图（只保留矢量分析视图）
       if (res.jlc) S.jlc = { ...S.jlc, ...res.jlc };
       S.ui.netQuery = '';
       afterSnapshotChange({ fit: true });
@@ -3736,63 +3683,7 @@
     if (p && p.path) openProjectFromPath(p.path);
   }
 
-  async function captureNow() {
-    if (S.ui.capturing) return false;
-    const snap = getSnap();
-    if (!snap) return false;
-    if (snap.source === 'demo') {
-      toast('合成演示板没有嘉立创实时画面；请先连接并同步一个真实工程。', 'warn', 4200);
-      return false;
-    }
-    S.ui.capturing = true;
-    const btn = $('#btnStageCapture');
-    if (btn) { btn.classList.add('loading'); btn.disabled = true; }
-    try {
-      const res = await apiPost('/api/jlc/capture', {});
-      if (!res.ok) throw new Error(res.error?.message || '截取失败');
-      S.board.snapshot = res.board.snapshot;
-      ensureNetColors(S.board.snapshot);
-      S.board.state = { ...S.board.state, ...res.board.state };
-      S.ui.captureBust = Date.now();
-      S.ui.viewMode = 'capture';
-      afterSnapshotChange({ fit: false });
-      toast('已截取嘉立创 EDA 当前画面', 'success', 2600);
-      return true;
-    } catch (err) {
-      toast('截取嘉立创画面失败：' + (err.message || String(err)), 'error', 4800);
-      return false;
-    } finally {
-      S.ui.capturing = false;
-      const b = $('#btnStageCapture');
-      if (b) { b.classList.remove('loading'); b.disabled = false; }
-    }
-  }
-
-  function switchViewMode(mode) {
-    if (mode === 'capture') {
-      const snap = getSnap();
-      if (!snap || snap.source === 'demo') {
-        toast('合成演示板没有嘉立创原图；连接真实工程并同步后即可查看。', 'warn', 3800);
-        S.ui.viewMode = 'analysis';
-        updateCanvasChrome();
-        return;
-      }
-      if (!snap.capture_url) {
-        if (S.jlc.connected) { captureNow(); return; }
-        S.ui.viewMode = 'capture';
-        updateCanvasChrome();
-        return;
-      }
-      S.ui.viewMode = 'capture';
-      updateCanvasChrome();
-    } else {
-      S.ui.viewMode = 'analysis';
-      updateCanvasChrome();
-      if (S.viewer) S.viewer._scheduleDraw();
-    }
-  }
-
-  // ========================================================================
+  // ==========================================================================
   // 审查 / BOM / 设置动作
   // ========================================================================
   async function runRealtimeDrc(el) {
@@ -3864,7 +3755,6 @@
       if (!res.ok) throw new Error(res.error?.message || '切换失败');
       S.board.snapshot = res.board.snapshot;
       S.board.state = { ...S.board.state, ...res.board.state };
-      S.ui.viewMode = 'analysis';
       S.ui.netQuery = '';
       closeModal();
       afterSnapshotChange({ fit: true });
@@ -4031,7 +3921,6 @@
       jlc: {
         exe_path: String(sd.jlc.exe_path || '').trim(),
         project_dirs: sd.jlc.project_dirs_text || '',
-        auto_capture: !!sd.jlc.auto_capture,
         allow_ai_writes: sd.jlc.allow_ai_writes !== false,
       },
       ui: { allow_view_actions: !!sd.ui.allow_view_actions },
@@ -4105,11 +3994,7 @@
     if (sd.tab === 'jlc') {
       q('#setJlcExe')?.addEventListener('input', (e) => { sd.jlc.exe_path = e.target.value; });
       q('#setJlcDirs')?.addEventListener('input', (e) => { sd.jlc.project_dirs_text = e.target.value; });
-      q('#swAutoCapture')?.addEventListener('click', () => {
-        sd.jlc.auto_capture = !sd.jlc.auto_capture;
-        q('#swAutoCapture')?.classList.toggle('on', sd.jlc.auto_capture);
-      });
-      q('#swAllowWrites')?.addEventListener('click', () => {
+            q('#swAllowWrites')?.addEventListener('click', () => {
         sd.jlc.allow_ai_writes = sd.jlc.allow_ai_writes === false;
         q('#swAllowWrites')?.classList.toggle('on', sd.jlc.allow_ai_writes !== false);
       });
@@ -4199,10 +4084,6 @@
           </div>
         </div>
         <div class="settings-row" style="margin-top:12px">
-          <div class="settings-row-main"><b>同步时自动截取嘉立创原图</b><span>每次同步板图后调用嘉立创 EDA 截取当前板框画面，用于工作台的“嘉立创原图”视图。</span></div>
-          <button type="button" class="switch ${sd.jlc.auto_capture ? 'on' : ''}" id="swAutoCapture" aria-label="自动截取原图"></button>
-        </div>
-        <div class="settings-row">
           <div class="settings-row-main"><b>允许 AI 提议修改板图（受控写入）</b><span>开启后 AI 可生成 move（移动器件）/ set_value（改器件值）/ set_designator（改位号）的待确认变更；必须由你在卡片上点击「确认执行」才会通过 MCP 写入，执行前自动备份到 data/backups，执行后可撤销一次。关闭后 AI 只能分析。</span></div>
           <button type="button" class="switch ${sd.jlc.allow_ai_writes !== false ? 'on' : ''}" id="swAllowWrites" aria-label="允许 AI 修改板图"></button>
         </div>
@@ -4212,7 +4093,7 @@
         <div class="settings-about">
           <div class="about-item"><span>应用版本</span><b>v${esc(S.app?.version || '0.3.1')} · 本地工作台</b></div>
           <div class="about-item"><span>本地服务</span><b>http://127.0.0.1:${esc(String(S.app?.port || 8765))}</b></div>
-          <div class="about-item full"><span>数据目录（配置 / 缓存 / 截图 / 导出）</span><b>${esc(S.app?.data_dir || '')}</b></div>
+          <div class="about-item full"><span>数据目录（配置 / 缓存 / 导出）</span><b>${esc(S.app?.data_dir || '')}</b></div>
           <div class="about-item full"><span>安装目录</span><b>${esc(S.app?.base_dir || '')}</b></div>
         </div>
         <div style="margin-top:13px">
@@ -5643,26 +5524,12 @@
       case 'constraint-reload': loadConstraint(true); break;
       case 'constraint-ai': reviseConstraintWithAi(); break;
       case 'clear-focus': clearFocus(); break;
-      case 'insp-ai': {
-        const sel = getComp(getState().selected_component);
-        if (sel) sendChat(`请解释 ${sel.designator} 的作用、焊盘网络连接和布局注意事项。`);
-        break;
-      }
-      case 'insp-locate': {
-        const sel = getComp(getState().selected_component);
-        if (sel) {
-          if (S.viewer) S.viewer.flyToComp(sel.designator, { pulse: true });
-          handleCanvasSelect(sel.designator);
-        }
-        break;
-      }
       case 'run-drc': runRealtimeDrc(el); break;
       case 'export-report': exportReport(el); break;
       case 'export-bom': exportBom(); break;
       case 'load-demo': loadDemo(); break;
       case 'jlc-launch': launchJlc(el); break;
       case 'open-project': openProjectByIndex(Number(el.dataset.index)); break;
-      case 'capture-now': captureNow(); break;
       case 'test-ai-current': testCurrentAi(); break;
       case 'open-settings-jlc': openSettings('jlc'); break;
       case 'mcp-start': connectJlc(); break;
@@ -5706,7 +5573,7 @@
       renderSettings();
       if (!constraintState().loaded) loadConstraint().catch(() => {});
     } else if (view === 'board') {
-      renderBoardSide(); renderInspector(); renderAiChrome(); updateCanvasChrome();
+      renderBoardSide(); renderAiChrome(); updateCanvasChrome();
       requestAnimationFrame(() => { if (S.view === 'board' && S.viewer) S.viewer.onShow(); });
     }
   }
@@ -5733,9 +5600,7 @@
     $('#projectSwitch')?.addEventListener('click', () => openProjectPicker());
 
     // 板图工具栏
-    $$('#viewModeSeg button').forEach((b) => b.addEventListener('click', () => switchViewMode(b.dataset.mode)));
     $('#btnSyncBoard')?.addEventListener('click', () => syncBoard({ from: 'toolbar', goBoard: true }));
-    $('#btnStageCapture')?.addEventListener('click', () => captureNow());
     $('#btnZoomIn')?.addEventListener('click', () => S.viewer?.zoomBy(1.25));
     $('#btnZoomOut')?.addEventListener('click', () => S.viewer?.zoomBy(0.8));
     $('#btnZoomFit')?.addEventListener('click', () => S.viewer?.fit(true));
@@ -5820,22 +5685,6 @@
       if (last && last.role === 'assistant' && last.streaming) last._pin = isChatNearBottom();
     });
 
-    // 画布原图加载 / 失败
-    const capImg = $('#captureImg'), capEmpty = $('#captureEmpty');
-    capImg?.addEventListener('load', () => {
-      if (capEmpty && S.ui.captureEmptyDefault) capEmpty.innerHTML = S.ui.captureEmptyDefault;
-    });
-    capImg?.addEventListener('error', () => {
-      if (S.ui.viewMode !== 'capture') return;
-      capImg.classList.add('hidden');
-      if (capEmpty) {
-        capEmpty.classList.remove('hidden');
-        const inner = capEmpty.querySelector('.capture-empty-inner');
-        if (inner) inner.innerHTML = `<svg class="ic"><use href="#i-camera"/></svg><strong>嘉立创画面加载失败</strong><span>截图文件可能已过期或未能读取，请重新截取一张。</span><button class="btn primary sm" type="button" data-action="capture-now">重新截取</button>`;
-      }
-      toast('嘉立创原图加载失败，可点击“重新截取”', 'warn', 3600);
-    });
-
     // 全局点击代理
     document.addEventListener('click', (e) => {
       const actEl = e.target.closest('[data-action]');
@@ -5845,8 +5694,6 @@
         handleAction(actEl.dataset.action, actEl);
         return;
       }
-      const inspNet = e.target.closest('[data-insp-net]');
-      if (inspNet) { toggleNet(inspNet.dataset.inspNet); return; }
       // ---------- 库存工作区交互 ----------
       const invDismiss = e.target.closest('[data-inv-dismiss]');
       if (invDismiss) { if (!invDismiss.disabled) invCloseModal(); return; }
@@ -6086,8 +5933,6 @@
     S.viewer.onViolation = (v, idx) => handleCanvasViolation(v, idx);
     S.viewer.onHover = (hover, pt) => handleCanvasHover(hover, pt);
     S.viewer.onViewChange = () => updateHudText();
-    const ceInner = $('#captureEmpty .capture-empty-inner');
-    S.ui.captureEmptyDefault = ceInner ? ceInner.innerHTML : '';
     try {
       const data = await apiGet('/api/bootstrap');
       if (!data || !data.ok) throw new Error((data && data.error && data.error.message) || '初始化失败');
@@ -6106,8 +5951,6 @@
       if (aiBoxEl) aiBoxEl.innerHTML = '<div id="chatWelcome"></div><div id="chatList"></div>';
       S.viewer.state = S.board.state;
       S.viewer.setSnapshot(S.board.snapshot, { fit: false });
-      // 默认显示分析视图；同步板图与首次载入都优先展示矢量板图
-      S.ui.viewMode = 'analysis';
       renderWelcome();
       renderAllViews();
       updateTopbar();

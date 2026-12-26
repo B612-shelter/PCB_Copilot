@@ -841,7 +841,9 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 /* ==========================================================================
    连接中心
    ========================================================================== */
-.connect-grid { display: grid; grid-template-columns: 1fr; gap: 16px; align-items: start; margin-bottom: 16px; }
+.connect-grid { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr); gap: 16px; align-items: start; margin-bottom: 16px; }
+.connect-grid-main { align-items: start; }
+.connect-changes-card { margin-bottom: 16px; }
 .connect-card { padding: 21px 22px 20px; }
 .cc-head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 15px; }
 .cc-ico { width: 43px; height: 43px; border-radius: 13px; display: grid; place-items: center; flex-shrink: 0; border: 1px solid var(--line); }
@@ -1035,7 +1037,6 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
   .ov-grid, .review-grid { grid-template-columns: 1fr; }
   .bh-art { display: none; }
   .bh-top { grid-template-columns: 1fr; }
-  .connect-grid { grid-template-columns: 1fr; }
   .connect-steps { grid-template-columns: 1fr; }
   .quick-prompts .quick-chip:nth-child(n+5) { display: none; }
   .canvas-hud { font-size: 9.5px; gap: 6px; }
@@ -1068,10 +1069,13 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 /* ==========================================================================
    v0.3.6 · 嘉立创连接卡片（CLI + MCP 同一套连接）与板图侧栏「画板约束技能」开关
    ========================================================================== */
-.jlc-unified-card { margin-bottom: 16px; }
-.jlc-unified-grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr); gap: 20px; align-items: start; }
+.jlc-unified-card { margin-bottom: 0; }
+.jlc-unified-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
 .jlc-col { min-width: 0; }
-.jlc-col + .jlc-col { padding-left: 20px; border-left: 1px solid rgba(148, 163, 184, 0.11); }
+.jlc-col + .jlc-col { padding-left: 0; border-left: none; border-top: 1px solid rgba(148, 163, 184, 0.11); padding-top: 14px; }
+@media (max-width: 1100px) {
+  .connect-grid { grid-template-columns: 1fr; }
+}
 .channel-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 4px; }
 .channel-tools .hint { font-size: 11px; color: var(--faint); line-height: 1.6; }
 
@@ -1091,10 +1095,6 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .skill-toggle[aria-checked="false"] { border-color: rgba(148, 163, 184, 0.22); background: rgba(148, 163, 184, 0.06); }
 .skill-toggle[aria-checked="false"] .skill-toggle-text b { color: #c7d2e5; }
 .skill-doc-warn { margin-top: 7px; padding: 6px 8px; border-radius: 8px; border: 1px solid rgba(247, 185, 85, 0.25); background: rgba(247, 185, 85, 0.07); color: #e3c28b; font-size: 10.5px; line-height: 1.55; }
-@media (max-width: 1020px) {
-  .jlc-unified-grid { grid-template-columns: 1fr; }
-  .jlc-col + .jlc-col { padding-left: 0; border-left: none; border-top: 1px solid rgba(148, 163, 184, 0.11); padding-top: 14px; }
-}
 .change-history { display: flex; flex-direction: column; gap: 10px; }
 
 .change-list { display: flex; flex-direction: column; gap: 8px; margin-top: 9px; }
@@ -1418,7 +1418,7 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .settings-editor-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 4px 0 7px; font-size: 11.5px; color: #c2d0e5; font-weight: 650; }
 .settings-editor-head > span:last-child { display: inline-flex; align-items: center; gap: 8px; font-weight: 400; color: var(--faint); font-size: 10.8px; }
 .constraint-dirty { color: #ffbf78; font-weight: 600; padding: 1px 6px; border-radius: 5px; background: rgba(255, 159, 67, 0.12); border: 1px solid rgba(255, 159, 67, 0.24); }
-.settings-textarea { display: block; width: 100%; min-height: 330px; resize: vertical; padding: 13px 15px; border-radius: 12px; border: 1px solid rgba(148, 163, 184, 0.18); background: #070e1c; color: #dce7f7; font: 500 12.2px/1.78 var(--sans); letter-spacing: 0.1px; outline: none; transition: border-color 0.15s, box-shadow 0.15s; }
+.settings-textarea { display: block; width: 100%; min-height: 240px; resize: vertical; padding: 13px 15px; border-radius: 12px; border: 1px solid rgba(148, 163, 184, 0.18); background: #070e1c; color: #dce7f7; font: 500 12.2px/1.78 var(--sans); letter-spacing: 0.1px; outline: none; transition: border-color 0.15s, box-shadow 0.15s; }
 .settings-textarea:focus { border-color: rgba(255, 159, 67, 0.48); box-shadow: 0 0 0 3px rgba(255, 159, 67, 0.08); }
 .settings-textarea:disabled { opacity: 0.62; cursor: default; }
 .settings-textarea.sm { min-height: 92px; font-size: 12px; }
@@ -1431,3 +1431,16 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .settings-actions .btn { flex: 0 0 auto; min-width: 118px; justify-content: center; }
 .settings-actions .btn.primary { flex: 0 0 auto; min-width: 156px; }
 .settings-actions .settings-ai-note { margin-left: 4px; }
+
+/* v0.3.14 · 内置技能提示词只读区 + 我的补充约束 */
+.settings-builtin-list { display: flex; flex-direction: column; gap: 10px; }
+.settings-builtin { border: 1px solid rgba(148, 163, 184, 0.16); border-radius: 12px; background: rgba(8, 14, 26, 0.55); padding: 10px 11px 11px; }
+.settings-builtin.missing { border-color: rgba(247, 185, 85, 0.3); }
+.settings-builtin-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.settings-builtin-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.settings-builtin-title b { font-size: 12.5px; color: #cbd8ea; font-weight: 650; }
+.builtin-lock { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border-radius: 6px; border: 1px solid rgba(148, 163, 184, 0.25); background: rgba(148, 163, 184, 0.09); color: #8fa3bf; font-size: 10.5px; white-space: nowrap; }
+.builtin-lock .ic { width: 11px; height: 11px; }
+.settings-builtin-meta { font-size: 10.5px; color: #6f819c; line-height: 1.5; }
+.settings-textarea.readonly { background: rgba(7, 12, 22, 0.78); color: #8fa2bc; border-color: rgba(148, 163, 184, 0.13); box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.35); cursor: default; resize: vertical; }
+.settings-textarea.readonly:focus { border-color: rgba(148, 163, 184, 0.13); box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.35); }

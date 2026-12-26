@@ -22,7 +22,6 @@ from pathlib import Path
 from typing import Any
 
 from .ai import (
-    EASYEDA_SKILL_PROMPT,
     AiError,
     easyeda_skill_constraint,
     fetch_balance,
@@ -47,7 +46,6 @@ from .config import (
     BACKUP_DIR,
     BASE_DIR,
     BOARD_CACHE_FILE,
-    CAPTURE_DIR,
     CHANGES_FILE,
     DATA_DIR,
     EXPORT_DIR,
@@ -342,8 +340,6 @@ class AppContext:
                     dirs = [d.strip() for d in re.split(r"[\n;]+", dirs) if d.strip()]
                 if isinstance(dirs, list):
                     jlc["project_dirs"] = [str(d).strip() for d in dirs if str(d).strip()]
-            if "auto_capture" in jlc_in:
-                jlc["auto_capture"] = bool(jlc_in["auto_capture"])
             if "allow_ai_writes" in jlc_in:
                 jlc["allow_ai_writes"] = bool(jlc_in["allow_ai_writes"])
             ui_in = body.get("ui") if isinstance(body.get("ui"), dict) else {}
@@ -360,9 +356,8 @@ class AppContext:
                     ea_cfg["enabled"] = bool(ea_in["enabled"])
                     self.easyeda_skill.set_enabled(bool(ea_cfg["enabled"]))
                 if "constraint" in ea_in:
+                    # 只保存用户自己的补充约束；内置规则 / 两个内置 Skill 提示词在 ai.py 里只读注入
                     text = str(ea_in.get("constraint") or "").strip()
-                    if text == EASYEDA_SKILL_PROMPT.strip():
-                        text = ""
                     ea_cfg["constraint"] = text[:60000]
             self.settings = cur
             save_settings(cur)
@@ -408,7 +403,6 @@ class AppContext:
                 "attached_session": attached,
                 "ai_configured": ai_is_configured(self.settings),
                 "allow_view_actions": bool((self.settings.get("ui") or {}).get("allow_view_actions", True)),
-                "capture_url": self.snapshot.get("capture_url"),
                 "synced_at": self.snapshot.get("synced_at"),
             }
 
@@ -510,7 +504,7 @@ class AppContext:
         sess = next((s for s in alive if s["session_id"] == res["session_id"]), None)
         return {"session": sess or {"session_id": res["session_id"], "status": "alive", "path": path or "", "title": "", "headless": headless, "origin": "cli"}, "path": path, "reused": False}
 
-    def sync_board(self, auto_capture_override: bool | None = None) -> dict[str, Any]:
+    def sync_board(self) -> dict[str, Any]:
         with self.lock:
             attached = self.attached_session
         if not attached:
@@ -525,24 +519,15 @@ class AppContext:
             with self.lock:
                 self.attached_session = None
             raise JlcError("嘉立创 EDA 会话已关闭，请重新打开或重新连接。", "SESSION_CLOSED")
+        # 只同步结构化板图快照（器件 / 焊盘 / 网络 / 走线 / 铺铜 / DRC）；不再截取嘉立创原图画面
         snap = self.bridge.sync_board(sid, current)
-        auto_cap = (self.settings.get("jlc") or {}).get("auto_capture", True) if auto_capture_override is None else auto_capture_override
-        cap_note = ""
-        if auto_cap:
-            try:
-                cap = self.bridge.capture(sid, zoom_outline=True)
-                snap["capture_url"] = cap["url"]
-            except Exception as ex:
-                cap_note = f"（嘉立创画面截取失败：{ex}）"
-                snap.setdefault("notes", []).append(cap_note.strip("（）"))
+        snap.pop("capture_url", None)
         with self.lock:
             self.attached_session = current
             self.snapshot = snap
             self._bump(selected_component=None, highlighted_net=None, focus=None, preview_change_id=None, stale=False)
             self._save_cache()
             payload = self.board_payload()
-        if cap_note:
-            payload["warning"] = cap_note
         return payload
 
     # ------------------------------------------------------------------
@@ -1341,20 +1326,6 @@ return {{
             return {"ok": True, "summary": "已在嘉立创 EDA 中适应板框" if ok else "已适应板框", "state": self.state_dict(), "info": {"jlc": ok, "jlc_error": jerr}}
         raise JlcError(f"不支持的操作：{action}", "BAD_REQUEST")
 
-    def capture(self) -> dict[str, Any]:
-        with self.lock:
-            attached = self.attached_session
-            is_demo = self.snapshot.get("source") == "demo"
-        if is_demo or not attached:
-            raise JlcError("演示板 / 缓存板图没有嘉立创 EDA 实时画面。请先连接嘉立创 EDA 并同步真实板图。", "NOT_CONNECTED")
-        cap = self.bridge.capture(attached["session_id"], zoom_outline=True)
-        with self.lock:
-            self.snapshot["capture_url"] = cap["url"]
-            self._bump(focus=None)
-            self._save_cache()
-            payload = self.board_payload()
-        return {"ok": True, "summary": "已截取嘉立创 EDA 当前板图画面", "capture_url": cap["url"], "board": payload, "state": payload["state"]}
-
     # ---------- 导出 ----------
     def export_report(self, conversation: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         with self.lock:
@@ -1523,13 +1494,6 @@ class Handler(BaseHTTPRequestHandler):
                 quoted = urllib.parse.quote(fname)
                 self._send_bytes(200, data, "text/csv; charset=utf-8", {"Content-Disposition": f"attachment; filename*=UTF-8''{quoted}"})
                 return
-            if path.startswith("/api/captures/"):
-                name = path[len("/api/captures/"):]
-                if "/" in name or "\\" in name or ".." in name:
-                    self._error("非法文件名", 400)
-                    return
-                self._serve_file(CAPTURE_DIR / name, cache=False)
-                return
             if path.startswith("/api/exports/"):
                 name = path[len("/api/exports/"):]
                 if "/" in name or "\\" in name or ".." in name:
@@ -1621,18 +1585,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, "skill": self.ctx.easyeda_skill.status(), "settings": pub})
                 return
             if path == "/api/skills/easyeda/constraint":
+                # text 仅保存用户自己的补充约束；允许留空（留空表示只用内置只读内容）
                 text = str(body.get("text") or "").strip()
-                if not text:
-                    self._json({
-                        "ok": False,
-                        "error": {"message": "画板约束内容不能为空；如需恢复内置默认，请点「恢复默认」后再保存。", "code": "EMPTY_CONSTRAINT"},
-                        "constraint": easyeda_skill_constraint(self.ctx.settings),
-                    })
-                    return
                 if len(text) > 60000:
                     self._json({
                         "ok": False,
-                        "error": {"message": "画板约束内容过长（上限 60000 字符），请精简后再保存。", "code": "TOO_LONG"},
+                        "error": {"message": "补充约束内容过长（上限 60000 字符），请精简后再保存。", "code": "TOO_LONG"},
                     })
                     return
                 pub = self.ctx.update_settings({"skills": {"easyeda_api": {"constraint": text}}})
@@ -1696,13 +1654,6 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/jlc/action":
                 try:
                     res = self.ctx.run_action(str(body.get("action") or ""), body.get("payload") or {})
-                    self._json(res)
-                except JlcError as ex:
-                    self._json({"ok": False, "error": {"message": ex.message, "code": ex.code}}, 200)
-                return
-            if path == "/api/jlc/capture":
-                try:
-                    res = self.ctx.capture()
                     self._json(res)
                 except JlcError as ex:
                     self._json({"ok": False, "error": {"message": ex.message, "code": ex.code}}, 200)

@@ -19,6 +19,7 @@ STATIC_DIR = BASE_DIR / "static"
 SAMPLES_DIR = BASE_DIR / "samples"
 SKILLS_DIR = BASE_DIR / "skills"
 EASYEDA_SKILL_DIR = SKILLS_DIR / "easyeda-api"
+REVIEW_SKILL_DIR = SKILLS_DIR / "lceda-pro-review"
 INVENTORY_DIR = DATA_DIR / "inventory"
 INVENTORY_STATE_DIR = INVENTORY_DIR / "核对进度"
 INVENTORY_BOMS_DIR = INVENTORY_DIR / "boms"
@@ -34,7 +35,7 @@ RUNTIME_FILE = DATA_DIR / "runtime.json"
 
 APP_NAME = "PCB Copilot"
 APP_FULL_NAME = "PCB Copilot · AI PCB 本地工作台"
-APP_VERSION = "0.3.13"
+APP_VERSION = "0.3.14"
 
 for _d in (DATA_DIR, CAPTURE_DIR, EXPORT_DIR, BACKUP_DIR, TMP_DIR,
            INVENTORY_DIR, INVENTORY_STATE_DIR, INVENTORY_BOMS_DIR,
@@ -143,7 +144,6 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "jlc": {
         "exe_path": "",
         "project_dirs": [],
-        "auto_capture": True,
         # 受控写入总开关：开启后 AI 可以“提议”修改，但每次执行仍需用户在卡片上确认
         "allow_ai_writes": True,
     },
@@ -156,7 +156,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "skills": {
         "easyeda_api": {
             "enabled": True,
-            # 画板约束内容；为空表示使用内置默认约束（见 core/ai.py EASYEDA_SKILL_PROMPT）
+            # 用户自己的补充约束；为空表示只使用内置技能提示词（见 core/ai.py easyeda_skill_constraint）
             "constraint": "",
         },
     },

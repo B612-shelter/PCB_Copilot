@@ -112,6 +112,7 @@
       <button class="rail-item" data-view="bom" type="button"><svg class="ic"><use href="#i-bom"/></svg><span>物料</span></button>
       <button class="rail-item" data-view="inventory" type="button" title="库存 · 硬件物料核对清单"><svg class="ic"><use href="#i-inventory"/></svg><span>库存</span><span class="rail-badge zero" id="railInvBadge">0</span></button>
       <button class="rail-item" data-view="connect" type="button"><svg class="ic"><use href="#i-connect"/></svg><span>连接</span><span class="rail-dot" id="railConnectDot"></span></button>
+      <button class="rail-item" data-view="settings" type="button"><svg class="ic"><use href="#i-settings"/></svg><span>设置</span></button>
     </nav>
     <div class="rail-bottom">
       <div class="rail-local" title="所有数据仅保存在本机">
@@ -136,26 +137,15 @@
           <div class="toolbar-left">
             <div class="segmented" id="viewModeSeg">
               <button type="button" data-mode="analysis" class="active"><svg class="ic"><use href="#i-layers"/></svg>分析视图</button>
-              <button type="button" data-mode="capture"><svg class="ic"><use href="#i-camera"/></svg>嘉立创原图</button>
             </div>
             <span class="toolbar-note" id="stageModeNote">实时重绘 · 可点选 / 高亮</span>
           </div>
           <div class="toolbar-right">
-            <button class="btn ghost sm" id="btnStageCapture" type="button" title="截取嘉立创 EDA 中的原图"><svg class="ic"><use href="#i-camera"/></svg><span>截图</span></button>
             <button class="btn ghost sm" id="btnSyncBoard" type="button" title="从嘉立创 EDA 重新同步板图"><svg class="ic"><use href="#i-refresh"/></svg><span>同步板图</span></button>
           </div>
         </div>
         <div class="canvas-wrap" id="canvasWrap">
           <canvas id="pcbCanvas"></canvas>
-          <img id="captureImg" class="capture-img hidden" alt="嘉立创 EDA 板图画面">
-          <div class="capture-empty hidden" id="captureEmpty">
-            <div class="capture-empty-inner">
-              <svg class="ic"><use href="#i-camera"/></svg>
-              <strong>还没有嘉立创原图</strong>
-              <span>连接嘉立创 EDA 并同步后，可在这里查看嘉立创 EDA 的实时渲染画面。</span>
-              <button class="btn primary sm" type="button" data-action="go-connect">前往连接中心</button>
-            </div>
-          </div>
           <div class="canvas-source-chip" id="canvasSourceChip"></div>
           <div class="pour-legend hidden" id="pourLegend"></div>
           <div class="canvas-tooltip hidden" id="canvasTooltip"></div>
@@ -174,7 +164,6 @@
             <span id="stageLoadingSub">读取器件、网络、走线与 DRC 数据</span>
           </div>
         </div>
-        <div class="inspector-bar" id="inspectorBar"></div>
       </div>
       <aside class="ai-panel" id="aiPanel">
         <div class="ai-head">
@@ -197,7 +186,7 @@
         <div class="ai-composer">
           <div class="quick-prompts" id="quickPrompts"></div>
           <div class="composer-box" id="composerBox">
-            <textarea id="chatInput" rows="1" placeholder="问点什么，例如：帮我审查这块板的电源与地…"></textarea>
+            <textarea id="chatInput" rows="1" placeholder="问点什么，例如：帮我定位 R2、审查这块板的电源与地…"></textarea>
             <button class="send-btn" id="btnSend" type="button" title="发送 (Enter)">
               <svg class="ic"><use href="#i-send"/></svg>
             </button>
@@ -228,6 +217,11 @@
     <!-- ===================== 连接中心 ===================== -->
     <section class="view" id="view-connect" data-view="connect">
       <div class="view-scroll" id="connectContent"></div>
+    </section>
+
+    <!-- ===================== 设置（画板约束技能内容） ===================== -->
+    <section class="view" id="view-settings" data-view="settings">
+      <div class="view-scroll" id="settingsContent"></div>
     </section>
   </main>
 </div>

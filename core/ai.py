@@ -12,7 +12,7 @@ from collections import defaultdict
 from typing import Any, Callable
 
 from .board import MIL_TO_MM, is_power_net
-from .config import ai_is_configured
+from .config import EASYEDA_SKILL_DIR, REVIEW_SKILL_DIR, SKILLS_DIR, ai_is_configured
 
 TOOL_LABELS = {
     "select_component": "定位器件",
@@ -204,18 +204,100 @@ EASYEDA_SKILL_PROMPT = """【EasyEDA 画板约束技能：已启用】
 EASYEDA_SKILL_DISABLED_PROMPT = """【EasyEDA 画板约束技能：未启用】
 用户已在板图工作区关闭该技能。不要调用 easyeda_skill 工具，也不要声称正在遵守该技能约束；画板与审查仍按基础规则进行，需要核对嘉立创 API 时可使用 jlc_mcp 等只读工具。"""
 
+# 两个内置 Skill 的提示词都从项目 skills/ 目录中的 SKILL.md 原文读取，只作为只读内置内容；
+# 用户只能编辑自己的补充约束（skills.easyeda_api.constraint）。
+BUILTIN_SKILL_SPECS: list[dict[str, str]] = [
+    {
+        "id": "easyeda-api",
+        "name": "EasyEDA API Skill",
+        "role": "嘉立创EDA 官方 API 参考与开发规范（内置只读）",
+        "source": "skills/easyeda-api/SKILL.md",
+        "path": str(EASYEDA_SKILL_DIR / "SKILL.md"),
+    },
+    {
+        "id": "lceda-pro-review",
+        "name": "lceda-pro-review · 工程审查",
+        "role": "立创EDA专业版工程审查方法与审查清单（内置只读）",
+        "source": "skills/lceda-pro-review/SKILL.md",
+        "path": str(REVIEW_SKILL_DIR / "SKILL.md"),
+    },
+]
+
+
+def _strip_skill_frontmatter(text: str) -> str:
+    """去掉 SKILL.md 顶部的 YAML frontmatter，只保留给 AI 的提示词正文。"""
+    raw = str(text or "").lstrip("\ufeff")
+    if raw.startswith("---"):
+        parts = raw.split("---", 2)
+        if len(parts) >= 3:
+            return parts[2].lstrip("\r\n").strip()
+    return raw.strip()
+
+
+def builtin_skill_sections() -> list[dict[str, Any]]:
+    """设置页展示的内置只读内容：内置画板约束规则 + 两个内置 Skill 的提示词原文。"""
+    sections: list[dict[str, Any]] = [{
+        "id": "system-rules",
+        "name": "画板约束内置规则",
+        "role": "系统内置：约束 AI 画板与审查边界（只读）",
+        "source": "core/ai.py · EASYEDA_SKILL_PROMPT",
+        "readonly": True,
+        "text": EASYEDA_SKILL_PROMPT,
+        "chars": len(EASYEDA_SKILL_PROMPT),
+        "missing": False,
+    }]
+    for spec in BUILTIN_SKILL_SPECS:
+        path = spec["path"]
+        text = ""
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                text = _strip_skill_frontmatter(fh.read())
+        except Exception:
+            text = ""
+        sections.append({
+            "id": spec["id"],
+            "name": spec["name"],
+            "role": spec["role"],
+            "source": spec["source"],
+            "readonly": True,
+            "text": text,
+            "chars": len(text),
+            "missing": not bool(text),
+        })
+    return sections
+
 
 def easyeda_skill_constraint(settings: dict[str, Any] | None) -> dict[str, Any]:
-    """当前生效的画板约束文本：设置里保存的自定义内容优先，否则用内置默认。"""
+    """当前生效的画板约束 = 内置只读规则 / 两个内置 Skill 提示词 + 用户补充约束。"""
     cfg = ((settings or {}).get("skills") or {}).get("easyeda_api")
     custom = ""
     if isinstance(cfg, dict):
         custom = str(cfg.get("constraint") or "").strip()
+    sections = builtin_skill_sections()
+    blocks = ["【内置画板约束（只读，不可被用户修改）】\n" + EASYEDA_SKILL_PROMPT]
+    idx = 0
+    for sec in sections:
+        if sec["id"] == "system-rules" or sec.get("missing"):
+            continue
+        idx += 1
+        blocks.append(
+            f"【内置 Skill {idx:02d} · {sec['name']}（原文只读；如与工作台约束冲突，"
+            "以工作台约束和受控写入边界为准）】\n" + sec["text"]
+        )
+    builtin_text = "\n\n".join(blocks)
+    effective = builtin_text
+    if custom:
+        effective += "\n\n【用户补充约束（可在设置页编辑）】\n" + custom
     return {
-        "text": custom or EASYEDA_SKILL_PROMPT,
-        "default_text": EASYEDA_SKILL_PROMPT,
+        "text": effective,
+        "builtin_text": builtin_text,
+        "custom_text": custom,
+        "default_text": builtin_text,
         "is_custom": bool(custom),
-        "chars": len(custom or EASYEDA_SKILL_PROMPT),
+        "chars": len(effective),
+        "builtin_chars": len(builtin_text),
+        "custom_chars": len(custom),
+        "sections": sections,
     }
 
 
@@ -714,19 +796,20 @@ def revise_easyeda_skill_constraint(
     model = (ai.get("model") or "").strip()
     if not model:
         raise AiError("尚未填写模型名称，无法使用 AI 辅助修改。", code="CONFIG")
-    current = str(current_text or "").strip() or EASYEDA_SKILL_PROMPT
+    current = str(current_text or "").strip()
     sys_prompt = (
-        "你是 PCB Copilot 的「画板约束」编辑器。用户会用自然语言要求修改一段用于约束 AI PCB 画板与审查行为的系统约束文本。\n"
+        "你是 PCB Copilot 的「我的补充约束」编辑器。工作台内置了只读的画板约束规则和两个技能提示词（EasyEDA API Skill、lceda-pro-review 工程审查），"
+        "用户不能修改它们，只能编辑自己的补充约束。用户会用自然语言要求修改这段补充约束。\n"
         "规则：\n"
-        "1. 只输出修改后的完整约束正文；不要输出解释、前言、差异说明，不要用代码块包裹。\n"
-        "2. 保留未被要求改动的条目与原有结构，只改用户要求的部分；必要时可重排编号。\n"
-        "3. 保留「该技能只约束 AI 画板与审查，不负责连接嘉立创EDA，不启动 Bridge」这一边界。\n"
-        "4. 使用简体中文，要求简洁、可执行、可验证；不要编造不存在的工具、参数或 API。\n"
+        "1. 只输出修改后的「用户补充约束」正文；不要输出或复述内置技能提示词，不要输出解释、前言、差异说明，不要用代码块包裹。\n"
+        "2. 若当前补充约束为空，就把用户要求写成简洁、可执行的新增约束条目；若已有内容，保留未被要求改动的条目与结构，只改用户要求的部分。\n"
+        "3. 内容只用于补充约束 AI 的 PCB 画板与审查行为；不要编造不存在的工具、参数或 API；保留受控写入边界（改板必须走待确认变更）。\n"
+        "4. 使用简体中文，要求简洁、可执行、可验证。\n"
     )
     user_prompt = (
-        "【当前画板约束】\n" + current
+        "【当前用户补充约束】\n" + (current or "（当前为空，用户还没有填写补充约束）")
         + "\n\n【用户的修改要求】\n" + instruction
-        + "\n\n请输出修改后的完整画板约束："
+        + "\n\n请只输出修改后的用户补充约束："
     )
     payload: dict[str, Any] = {
         "model": model,

@@ -19,7 +19,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from .config import BASE_DIR, CAPTURE_DIR, SAMPLES_DIR, TMP_DIR
+from .config import BASE_DIR, SAMPLES_DIR, TMP_DIR
 from .board import normalize_jlc_raw
 
 IS_WIN = os.name == "nt"
@@ -284,44 +284,6 @@ return true;
     def run_drc(self, session_id: str) -> dict[str, Any]:
         code = "const r = await eda.pcb_Drc.checkDetailed({includeGroups:true}); return r || null;"
         return self.invoke(session_id, code, timeout_ms=120000, timeout=150.0)
-
-    def capture(self, session_id: str, *, zoom_outline: bool = True) -> dict[str, Any]:
-        zoom = "try { await eda.pcb_Document.zoomToBoardOutline(); } catch (e) {}" if zoom_outline else ""
-        code = f"""
-let pcb = await eda.dmt_Pcb.getCurrentPcbInfo();
-if (!pcb) {{ const list = await eda.dmt_Pcb.getAllPcbsInfo(); pcb = (list || [])[0] || null; }}
-if (!pcb) throw new Error('当前没有打开的 PCB 文档');
-const tabId = await eda.dmt_EditorControl.openDocument(pcb.uuid);
-if (!tabId) throw new Error('无法打开 PCB 文档');
-await eda.dmt_EditorControl.waitForDocumentReady(tabId, 20000);
-{zoom}
-await new Promise((resolve) => eda.sys_Timer.setTimeoutTimer('pcb_copilot_capture_wait', 650, resolve));
-const blob = await eda.dmt_EditorControl.getCurrentRenderedAreaImage(tabId);
-if (!blob) throw new Error('嘉立创 EDA 暂未返回画面');
-const buf = new Uint8Array(await blob.arrayBuffer());
-let binary = '';
-const chunk = 0x8000;
-for (let i = 0; i < buf.length; i += chunk) binary += String.fromCharCode.apply(null, buf.subarray(i, i + chunk));
-return {{size: blob.size, type: blob.type || 'image/png', b64: btoa(binary)}};
-"""
-        val = self.invoke(session_id, code, timeout_ms=60000, timeout=90.0)
-        if not isinstance(val, dict) or not val.get("b64"):
-            raise JlcError("嘉立创 EDA 暂未返回画面", "NO_CAPTURE")
-        try:
-            data = base64.b64decode(val["b64"])
-        except Exception as ex:
-            raise JlcError("截屏数据解码失败", "BAD_CAPTURE") from ex
-        CAPTURE_DIR.mkdir(parents=True, exist_ok=True)
-        fname = f"capture_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
-        fpath = CAPTURE_DIR / fname
-        fpath.write_bytes(data)
-        return {
-            "url": f"/api/captures/{fname}",
-            "file": fname,
-            "path": str(fpath),
-            "size": len(data),
-            "captured_at": datetime.now().astimezone().isoformat(timespec="seconds"),
-        }
 
     # ---------- 最近工程 ----------
     def discover_projects(self, limit: int = 30) -> list[dict[str, Any]]:
