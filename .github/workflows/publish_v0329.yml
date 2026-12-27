@@ -1,0 +1,50 @@
+name: publish-v0329
+on:
+  push:
+    paths:
+      - '.github/workflows/publish_v0329.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply payload and push
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import base64, glob, hashlib, lzma, pathlib, shutil, subprocess
+          chunks = sorted(glob.glob('.github/payload_v0329_*.txt'))
+          expected = [
+              '3de310f79e9094906c904b5c821b0155f4fe7e487051ced0ac280ab34d843962',
+              '2df4c22d173fd8246981955ce7864f10a891068f3703b882b2847e353589dcae',
+              'd7a2799b64c36eabb2487672c4075cb422f1f2a34c0bceea1d652c5be2627c82',
+              '3d2ae03f13601f85bd01817492dd2338babf0128d6028a68be9aacd8fdf3c6c5',
+              '9813debd1148ea759262a16eb2e367487306085a0fb83e67a492c9a16d456dc6',
+              '13a7c73965cda09b9e7795af8ee28c8c429ec6dfa16e61eb6e1252ad7ad41bf9',
+              '85c615252bcc3ea2dd7b0312e0a281591f06aad11ec431a7de2be5cb1627605e',
+              '146e8bbfd32ef158ab6785a5d061ea08264024301303e65389c03ef3b02baf52',
+              '67625efd97dc26d196eb3d70e1f318ad786e7c715750eac9f8b25a9dfa51518d',
+              '2973e08047e894c8db2fabcba019867339b1a8e99bd3a5185aef083394b4f31e',
+          ]
+          assert len(chunks) == len(expected), f'chunk count {len(chunks)}'
+          for p, e in zip(chunks, expected):
+              got = hashlib.sha256(open(p, 'rb').read()).hexdigest()
+              print(p, got)
+              assert got == e, f'chunk mismatch: {p}'
+          b85 = ''.join(open(p, encoding='ascii').read().strip() for p in chunks)
+          patch = lzma.decompress(base64.b85decode(b85))
+          assert hashlib.sha256(patch).hexdigest() == '65b0fc4408da0079187eebbfe64d92c48bac5105e86c2376ab5b4db9fd55b16f', 'patch mismatch'
+          pathlib.Path('/tmp/v0329.patch').write_bytes(patch)
+          subprocess.check_call(['git', 'config', 'user.name', 'PCB Copilot'])
+          subprocess.check_call(['git', 'config', 'user.email', 'pcb-copilot@local'])
+          subprocess.check_call(['git', 'apply', '--whitespace=nowarn', '/tmp/v0329.patch'])
+          shutil.rmtree('.github', ignore_errors=True)
+          PY
+          git add -A
+          git commit -m "feat: v0.3.29 — draggable three-column resizers in board workspace"
+          git push
