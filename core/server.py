@@ -73,6 +73,7 @@ from .jlc import JlcBridge, JlcError, normalize_live_selection
 from .mcp import JlcMcpClient, McpError
 from .inventory import InventoryError, InventoryService
 from .lcsc_ai import lcsc_ai_tool, lcsc_status
+from .speech import SpeechError, transcribe_wav, voice_status
 from .local_project import LocalProjectError, load_local_project
 
 HTML_ESCAPE_RE = re.compile(r"[^\w\u4e00-\u9fff.-]+")
@@ -3412,6 +3413,17 @@ class Handler(BaseHTTPRequestHandler):
     def _error(self, message: str, status: int = 400, *, code: str = "BAD_REQUEST", detail: str = "", hint: str = "") -> None:
         self._json({"ok": False, "error": {"message": message, "code": code, "detail": detail, "hint": hint}}, status)
 
+    def _read_raw(self, max_bytes: int = 16 * 1024 * 1024) -> bytes:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except Exception:
+            length = 0
+        if length <= 0:
+            return b""
+        if length > max_bytes:
+            raise ValueError(f"请求体过大（上限 {max_bytes // (1024 * 1024)} MB）")
+        return self.rfile.read(length)
+
     def _read_json(self, max_bytes: int = 8 * 1024 * 1024) -> dict[str, Any]:
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -3504,6 +3516,9 @@ class Handler(BaseHTTPRequestHandler):
                 key = (qs.get("project_key") or [""])[0]
                 self._json({"ok": True, "history": self.ctx.get_ai_history(key)})
                 return
+            if path == "/api/ai/voice/status":
+                self._json({"ok": True, "voice": voice_status()})
+                return
             if path == "/api/ai/balance":
                 try:
                     balance = fetch_balance(self.ctx.settings)
@@ -3587,6 +3602,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/ai/chat":
                 self._handle_chat()
+                return
+            if path == "/api/ai/transcribe":
+                self._handle_transcribe()
                 return
             if path == "/api/inventory/import/preview":
                 body = self._read_json(max_bytes=48 * 1024 * 1024)
@@ -3818,6 +3836,40 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as ex:
             traceback.print_exc()
             self._error(f"服务器内部错误：{ex}", 500, code="INTERNAL")
+
+    # ---------- 离线语音转文字 ----------
+    def _handle_transcribe(self) -> None:
+        max_bytes = 16 * 1024 * 1024
+        try:
+            ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if ctype == "application/json":
+                body = self._read_json(max_bytes=max_bytes)
+                b64 = str(body.get("audio_base64") or body.get("data_base64") or "").strip()
+                if b64.startswith("data:") and "," in b64:
+                    b64 = b64.split(",", 1)[1]
+                if not b64:
+                    raise SpeechError("没有收到音频数据（audio_base64 为空）", code="INVALID_AUDIO", status=400)
+                try:
+                    audio = base64.b64decode(b64, validate=True)
+                except Exception as ex:
+                    raise SpeechError("audio_base64 不是有效的 Base64 音频", code="INVALID_AUDIO", status=400,
+                                      detail=str(ex)) from ex
+            else:
+                audio = self._read_raw(max_bytes=max_bytes)
+            if not audio:
+                raise SpeechError("没有收到音频数据", code="INVALID_AUDIO", status=400)
+            result = transcribe_wav(audio)
+            self._json({"ok": True, **result})
+        except SpeechError as ex:
+            self._error(ex.message, ex.status, code=ex.code, detail=ex.detail, hint=ex.hint)
+        except ValueError as ex:
+            status = 413 if "过大" in str(ex) else 400
+            self._error(str(ex), status, code="PAYLOAD_TOO_LARGE" if status == 413 else "BAD_REQUEST")
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as ex:
+            traceback.print_exc()
+            self._error(f"语音识别失败：{ex}", 500, code="VOICE_FAILED")
 
     # ---------- SSE 对话 ----------
     def _handle_chat(self) -> None:

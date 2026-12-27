@@ -797,10 +797,28 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 
 /* 输入区（固定在对话记录下方） */
 .ai-composer { flex-shrink: 0; padding: 9px 11px 8px; border-top: 1px solid var(--line); background: linear-gradient(180deg, rgba(10, 17, 31, 0.82), rgba(10, 17, 31, 0.58)); box-shadow: 0 -10px 22px rgba(4, 9, 18, 0.26); }
-.composer-box { display: flex; align-items: flex-end; gap: 7px; padding: 7px 7px 7px 11px; border-radius: 13px; border: 1px solid rgba(148, 163, 184, 0.2); background: #0d172a; transition: border-color 0.16s, box-shadow 0.16s; }
+.composer-box { display: flex; align-items: flex-end; gap: 7px; padding: 7px; border-radius: 13px; border: 1px solid rgba(148, 163, 184, 0.2); background: #0d172a; transition: border-color 0.16s, box-shadow 0.16s; }
 .composer-box:focus-within { border-color: rgba(255, 159, 67, 0.55); box-shadow: 0 0 0 3px rgba(255, 159, 67, 0.1); }
-.composer-box textarea { flex: 1; min-width: 0; min-height: 23px; max-height: 120px; resize: none; border: none; outline: none; background: transparent; color: #edf3fd; font-size: 12.8px; line-height: 1.6; padding: 3px 0; }
+.composer-box textarea { flex: 1; min-width: 0; min-height: 23px; max-height: 120px; resize: none; border: none; outline: none; background: transparent; color: #edf3fd; font-size: 12.8px; line-height: 1.6; padding: 5px 0; }
 .composer-box textarea::placeholder { color: #55657f; }
+.mic-btn { width: 33px; height: 33px; border-radius: 10px; border: 1px solid rgba(148, 163, 184, 0.24); background: rgba(17, 28, 48, 0.78); color: #9fb0c9; display: grid; place-items: center; flex-shrink: 0; transition: all 0.15s; }
+.mic-btn .ic { width: 16px; height: 16px; stroke-width: 1.9; }
+.mic-btn:hover:not(:disabled) { border-color: rgba(255, 159, 67, 0.5); color: #ffd0a0; background: rgba(255, 159, 67, 0.1); }
+.mic-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.mic-btn.recording { background: linear-gradient(140deg, #ff7b86, #e84d5c); border-color: rgba(255, 150, 158, 0.68); color: #2a070b; box-shadow: 0 5px 16px rgba(255, 95, 110, 0.28); animation: micPulse 1.35s ease-in-out infinite; }
+.mic-btn.transcribing { color: #ffd0a0; border-color: rgba(255, 159, 67, 0.5); background: rgba(255, 159, 67, 0.1); }
+.mic-btn.transcribing .ic { animation: micBusy 0.9s ease-in-out infinite; }
+.composer-foot #composerTip { display: inline-flex; align-items: center; gap: 4px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.composer-foot #composerTip > span { overflow: hidden; text-overflow: ellipsis; }
+.composer-foot #composerTip.voice-active { color: #ffb6bd; }
+.composer-foot #composerTip.voice-busy { color: #ffd0a0; }
+.composer-foot #composerTip.voice-ok { color: #6fe7ae; }
+.composer-foot #composerTip.voice-warn { color: #ffd083; }
+.composer-foot #composerTip.voice-err { color: #ff8b96; }
+.voice-dot { width: 6px; height: 6px; border-radius: 50%; background: #ff5f6e; display: inline-block; flex-shrink: 0; box-shadow: 0 0 0 3px rgba(255, 95, 110, 0.16); animation: voiceBlink 1s ease-in-out infinite; }
+@keyframes micPulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(255, 95, 110, 0); } 50% { box-shadow: 0 0 0 5px rgba(255, 95, 110, 0.18); } }
+@keyframes micBusy { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+@keyframes voiceBlink { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
 .send-btn { width: 33px; height: 33px; border-radius: 10px; border: 1px solid rgba(255, 190, 122, 0.45); background: linear-gradient(140deg, #ffb05a, #ff833b); color: #241205; display: grid; place-items: center; flex-shrink: 0; transition: all 0.15s; box-shadow: 0 5px 14px rgba(255, 131, 59, 0.22); }
 .send-btn .ic { width: 15px; height: 15px; stroke-width: 2; }
 .send-btn:hover:not(:disabled) { filter: brightness(1.08); transform: translateY(-1px); }

@@ -10,7 +10,7 @@
 
 *总览界面：内置合成演示板 LumenDrive-M1，离线演示状态。*
 
-**版本**：v0.3.26（**嘉立创选中实时联动 + 移除预览画布**：板图工作区删除 PCB 画布预览与原理图预览（定位为嘉立创 EDA 的辅助加速工具而非替代品），保留「同步板图」，AI 仍读取完整器件 / 焊盘 / 网络 / 走线 / 过孔 / 铺铜 / DRC 数据；新增只读 `jlc_live_selection.js` 读取嘉立创当前选中，后端注入 AI 上下文，用户在嘉立创 PCB 中点击 / 框选器件、焊盘、走线、过孔或铺铜后工作台自动识别，可直接围绕“当前选中的对象”提问）；v0.3.25（**新建工程 + 精确实时原理图**：左侧栏「当前板图」上方新增「新建工程」入口，点击后同时创建本地工程目录（含 `project.json` 与空白 `.epro2` 备份）和嘉立创 EDA 同名空白工程（默认 `Board1 / Schematic1 / PCB1`）并自动切换，完成后工作台板图与原理图同步刷新；左侧只读实时原理图改用「图页 DOCHEAD 源码 + 工程导出 `.epro2` 符号库」精确解析，绘制真实符号、引脚名与编号、阻容感值 / 精度 / 封装、电源网络标签、多行注释及 A4 图框与标题栏，隐藏 NET 标签不再重叠）。v0.3.24（**PCB + 原理图双文档对照工作区**：板图工作区「分析视图」更名为「PCB」，左侧新增只读「原理图」对照界面，支持同一工程多个原理图 / 多图页 / 多 PCB 切换；PCB 模式可收起左侧原理图放大板图，原理图模式可全宽查看。工作台定位始终是与嘉立创 EDA 并行、帮助加速使用嘉立创，而不是替代嘉立创。v0.3.23 起 **AI 副驾接入立创商城 MCP**：新增 `lcsc_search_components` / `lcsc_get_component_detail` / `lcsc_find_alternatives` / `lcsc_get_datasheet_info` 四个只读工具，复用库存「立创核验」的 OAuth 授权，可直接查询元器件价格、库存状态、封装、关键参数、替代料与规格书；v0.3.22 把 AI 副驾精简为纯对话界面，删除欢迎卡片、示例提问与快捷指令条，只保留对话记录区和输入框；v0.3.21 新增**本地工程离线解析**：不启动、不连接嘉立创 EDA 也能直接打开 `.eprj3` / `.eprj2` 工程文件，在分析视图看器件、焊盘、网络、走线、过孔与铺铜，并复用只读 AI 分析；v0.3.20 起 AI 副驾可读取与受控修改过孔，v0.3.19 起按工程记忆对话上下文、单次提问工具调用上限 10 轮） · **平台**：Windows 10/11 · **依赖**：Python 3.10+（标准库即可运行；导入/导出 `.xlsx` 需要 `openpyxl`，可执行 `pip install -r requirements.txt`，CSV 与已有 JSON 数据不依赖它）
+**版本**：v0.3.27（**AI 副驾本地离线语音输入**：输入框左侧新增麦克风按钮，点击开始说话、再点一次结束，最长 60 秒；录音在浏览器内采集并转成 16 kHz 单声道 WAV，只发送到本机 `127.0.0.1` 的 `POST /api/ai/transcribe`，由 `sherpa-onnx + SenseVoice Small int8` 在本机离线转成中文 / 英文混合文字，识别结果直接填入（或追加到）AI 副驾输入框，核对后可继续修改或按 Enter 发送；不上传云端、不消耗 AI API token、不需要额外 API Key。首次使用需 `pip install -r requirements.txt` 并运行一次 `python scripts/setup_voice_model.py` 下载约 228 MB 模型到 `models/`（已加入 `.gitignore`，不随仓库提交）；`GET /api/ai/voice/status` 可查看引擎 / 模型就绪状态）；v0.3.26（**嘉立创选中实时联动 + 移除预览画布**：板图工作区删除 PCB 画布预览与原理图预览（定位为嘉立创 EDA 的辅助加速工具而非替代品），保留「同步板图」，AI 仍读取完整器件 / 焊盘 / 网络 / 走线 / 过孔 / 铺铜 / DRC 数据；新增只读 `jlc_live_selection.js` 读取嘉立创当前选中，后端注入 AI 上下文，用户在嘉立创 PCB 中点击 / 框选器件、焊盘、走线、过孔或铺铜后工作台自动识别，可直接围绕“当前选中的对象”提问）；v0.3.25（**新建工程 + 精确实时原理图**：左侧栏「当前板图」上方新增「新建工程」入口，点击后同时创建本地工程目录（含 `project.json` 与空白 `.epro2` 备份）和嘉立创 EDA 同名空白工程（默认 `Board1 / Schematic1 / PCB1`）并自动切换，完成后工作台板图与原理图同步刷新；左侧只读实时原理图改用「图页 DOCHEAD 源码 + 工程导出 `.epro2` 符号库」精确解析，绘制真实符号、引脚名与编号、阻容感值 / 精度 / 封装、电源网络标签、多行注释及 A4 图框与标题栏，隐藏 NET 标签不再重叠）。v0.3.24（**PCB + 原理图双文档对照工作区**：板图工作区「分析视图」更名为「PCB」，左侧新增只读「原理图」对照界面，支持同一工程多个原理图 / 多图页 / 多 PCB 切换；PCB 模式可收起左侧原理图放大板图，原理图模式可全宽查看。工作台定位始终是与嘉立创 EDA 并行、帮助加速使用嘉立创，而不是替代嘉立创。v0.3.23 起 **AI 副驾接入立创商城 MCP**：新增 `lcsc_search_components` / `lcsc_get_component_detail` / `lcsc_find_alternatives` / `lcsc_get_datasheet_info` 四个只读工具，复用库存「立创核验」的 OAuth 授权，可直接查询元器件价格、库存状态、封装、关键参数、替代料与规格书；v0.3.22 把 AI 副驾精简为纯对话界面，删除欢迎卡片、示例提问与快捷指令条，只保留对话记录区和输入框；v0.3.21 新增**本地工程离线解析**：不启动、不连接嘉立创 EDA 也能直接打开 `.eprj3` / `.eprj2` 工程文件，在分析视图看器件、焊盘、网络、走线、过孔与铺铜，并复用只读 AI 分析；v0.3.20 起 AI 副驾可读取与受控修改过孔，v0.3.19 起按工程记忆对话上下文、单次提问工具调用上限 10 轮） · **平台**：Windows 10/11 · **依赖**：Python 3.10+（标准库即可运行；导入/导出 `.xlsx` 需要 `openpyxl`，可执行 `pip install -r requirements.txt`（`openpyxl` 用于 `.xlsx`，`numpy` 与 `sherpa-onnx` 用于 v0.3.27 的本地离线语音输入），CSV 与已有 JSON 数据不依赖它；语音模型另外执行一次 `python scripts/setup_voice_model.py` 下载）
 
 ---
 
@@ -82,6 +82,7 @@ python app.py --port 8765
 - **Markdown 渲染**：标题、列表、粗体、引用、代码、表格都能正常显示。
 - **离线演示**：未配置 API Key 时，发送消息会得到内置的演示回答并带上“离线演示”标签，方便先体验交互流程。
 - **聊天布局（v0.3.22）**：AI 副驾面板从上到下依次为标题栏 → 画板约束开关 → 对话记录区（`flex:1` 可滚动）→ 输入框（固定在面板底部）；已删除「你好，我是你的板图 AI 副驾」欢迎卡片、四条示例按钮和输入框上方的快捷指令条，空对话时只显示空白对话区；`Enter` 发送、`Shift + Enter` 换行，回答生成中可点击停止按钮中断。
+- **语音输入（v0.3.27）**：输入框左侧新增麦克风按钮。点击一次开始聆听（按钮变红并显示计时，输入框下方提示「正在聆听 00:01 · 再点麦克风结束（最长 60 秒）」），说完再点一次结束，按钮变为「正在识别语音…」，约 0.2–1 秒后识别结果自动填入输入框；已有文字时会追加在后面。识别完成只填入输入框、**不会自动发送**，可先核对 / 修改再按 Enter 或点发送；录音中按 Enter 或点发送按钮也会先结束录音并转写。再次点击录音前若页面切到其他工作区会自动取消录音并释放麦克风。首次点击时 Chrome 会弹出麦克风权限提示，选择「允许」即可（若误点拒绝，点地址栏左侧站点图标 → 允许麦克风）。语音识别完全在本机完成：前端用 Web Audio（AudioWorklet，降级 ScriptProcessor）采集麦克风，用 `OfflineAudioContext` 重采样为 16 kHz 单声道 WAV，`POST /api/ai/transcribe` 交给 `core/speech.py` 的 `sherpa-onnx + SenseVoice Small int8` 识别（支持中文、英文及中英混说、日 / 韩 / 粤语，自动加标点），音频只在内存中处理、不落盘、不上传外网、不消耗 AI API token。静音 / 录音过短会给出提示，麦克风被占用或权限被拒绝也有对应中文提示。缺少引擎或模型时可运行 `python -m pip install -r requirements.txt` 与 `python scripts/setup_voice_model.py`（从 ModelScope 下载约 153 MB 压缩包，解压后约 229 MB，放在 `models/`，已加入 `.gitignore`），`GET /api/ai/voice/status` 可查看就绪状态。
 
 ### 板图 · 选中实时联动与 AI 板图数据（v0.3.26）
 
@@ -327,7 +328,11 @@ PCB_Copilot/
 │  ├─ easyeda_skill.py       内置 EasyEDA API Skill：画板约束文档索引 / 检索与启用开关（v0.3.6 起不含 Bridge）
 │  ├─ inventory.py           库存工作区后端：清单导入/核对、库存台账、采购入库、导出、立创核验（v0.3）
 │  ├─ lcsc_ai.py             v0.3.23 AI 副驾立创商城 MCP 工具（4 个只读工具，复用库存 OAuth 授权）
+│  ├─ speech.py              v0.3.27 AI 副驾本地离线语音输入（WAV 解码 + sherpa-onnx SenseVoice 转写，音频不落盘）
 │  └─ jlc_snapshot.js        在嘉立创会话中提取 PCB 快照的脚本
+├─ scripts/
+│  └─ setup_voice_model.py   v0.3.27 下载并安装本地 SenseVoice 语音模型（ModelScope 优先，GitHub 回退）
+├─ models/                   本地语音模型目录（v0.3.27，约 229 MB，已加入 .gitignore，不随仓库提交）
 ├─ skills/
 │  ├─ easyeda-api/          嘉立创官方 EasyEDA API Skill 提示词与 API 文档（内置只读；不启动其 Bridge）
 │  └─ lceda-pro-review/     立创EDA专业版工程审查 Skill（v0.3.14 内置只读提示词 + 参考脚本）
@@ -363,6 +368,7 @@ PCB_Copilot/
 ## 7. 数据与隐私
 
 - 所有数据都在项目目录下的 `data\` 中（运行时自动创建，已加入 `.gitignore`），不上传到任何自建服务器。
+- **语音输入（v0.3.27）**：麦克风录音只在浏览器内采集并发送到本机 `127.0.0.1` 的 `/api/ai/transcribe`，由本地 `sherpa-onnx + SenseVoice` 模型离线转写；音频只在内存中处理、不写入磁盘、不上传外网，也不进入 AI 对话接口，只有识别后的文字在你确认发送时才会作为普通聊天内容发给你配置的 AI 服务商。模型来自 ModelScope / k2-fsa sherpa-onnx 开源发布（SenseVoice Small，Apache-2.0 / 模型自带许可），仅首次安装时下载。
 - 对外网络请求只有：**你配置的 AI 接口**（发送对话内容与当前板图摘要作为上下文）、嘉立创 EDA 自身的本地进程调用，以及**使用「立创核验」或 AI 副驾立创商城工具时**访问立创商城的官方 OAuth / MCP 接口。MCP 通道只监听 `127.0.0.1` 的随机空闲端口，使用每次启动随机生成的令牌，不接受外部连接；立创 OAuth 回调只监听本机 `127.0.0.1:39477`。EasyEDA API Skill 仅作为本地文档约束与只读检索使用，不启动 Bridge、不监听任何端口。
 - 受控写入执行前会把工程备份到 `data/backups/`；`data/changes.json` 记录每次变更的提议原因、前后值与执行结果（不包含 API Key）。
 - `data/settings.json` 中 API Key 为明文，`data/inventory/立创授权.json` 含立创 OAuth 令牌，请不要把这些文件发给别人；界面中只显示掩码。
@@ -408,6 +414,9 @@ v0.2 为全量快照，常规双面板通常在数秒内完成。超大板（上
 
 **Q：立创核验一直停在「等待授权」？**
 首次核验会调用系统默认浏览器打开立创授权页，登录并点「同意授权」后页面提示成功即可回到工作台等它自动继续；若浏览器没弹出，确认本机 `39477` 端口没有被其他程序占用，或复制服务日志里的授权链接手动打开。授权过期后会自动续期；需要重新授权时删除 `data\inventory\立创授权.json` 再点「重试」。
+
+**Q：AI 副驾的麦克风点了没反应 / 提示语音输入暂不可用？**
+① 首次点击 Chrome 会请求麦克风权限，请选择「允许」；误点拒绝时点击地址栏左侧站点图标 → 允许麦克风，再点一次。② 如果提示缺少引擎或模型，请在运行工作台的 Python 环境执行 `python -m pip install -r requirements.txt`，再执行 `python scripts/setup_voice_model.py` 下载约 153 MB 的 SenseVoice 模型（解压后约 229 MB，放在 `models/`），完成后刷新页面；`GET /api/ai/voice/status` 可查看是否就绪。③ 麦克风被会议 / 录音软件占用时会提示「无法读取」，关闭占用程序后重试即可。语音识别全程在本机离线完成，不上传音频、不消耗 AI API 费用。
 
 **Q：AI 副驾查立创商城提示未授权或授权失效？**
 AI 副驾的立创商城工具复用库存工作区的同一份授权（`data\inventory\立创授权.json`）。提示未授权 / 授权失效时，先到左侧「库存」工作区点一次「立创核验」，在浏览器完成立创登录授权后，回到 AI 副驾重新提问即可；不需要另外配置 API Key。授权状态可在 `GET /api/lcsc/status` 查看（只返回状态，不返回令牌）。
@@ -457,6 +466,8 @@ AI 副驾的立创商城工具复用库存工作区的同一份授权（`data\in
 | POST | `/api/skills/easyeda/constraint` | 保存用户「我的补充约束」（`{"text": "..."}`，允许为空表示只使用内置内容，上限 60000 字符） |
 | POST | `/api/skills/easyeda/constraint/revise` | AI 辅助修改「我的补充约束」（`{"text": "当前补充", "instruction": "..."}`），只返回补充约束修改稿，不改内置内容、不保存 |
 | POST | `/api/ai/chat` | AI 对话（SSE 流式：思考、文本、工具调用、完成事件；单次提问最多 10 轮工具调用） |
+| GET | `/api/ai/voice/status` | 查看 AI 副驾本地语音输入状态（引擎 / 模型是否就绪、说明与安装命令；v0.3.27） |
+| POST | `/api/ai/transcribe` | 本地离线语音转文字：直接 POST WAV 二进制（`Content-Type: audio/wav`）或 JSON `{"audio_base64": "..."}`，返回 `{ok, text, lang, duration_sec, elapsed_ms, empty}`；音频不落盘（v0.3.27） |
 | GET | `/api/ai/history?project_key=...` | 读取指定工程（缺省为当前板图工程）的 AI 对话上下文 |
 | POST | `/api/ai/history` | 保存某个工程的 AI 对话上下文（`{"project_key": "...", "messages": [...]}`，传空数组可清空） |
 | POST | `/api/ai/test` | 测试 AI 连接 |
@@ -489,7 +500,7 @@ AI 副驾的立创商城工具复用库存工作区的同一份授权（`data\in
 
 ## 10. 开发说明与路线
 
-- 后端：Python 3 标准库（`http.server` + `urllib`），无第三方依赖（仅库存工作区读写 `.xlsx` 时用到 `openpyxl`）；线程安全的状态管理。
+- 后端：Python 3 标准库（`http.server` + `urllib`），除库存工作区读写 `.xlsx`（`openpyxl`）与 v0.3.27 本地语音输入（`numpy` + `sherpa-onnx`）外无第三方依赖；线程安全的状态管理。
 - 前端：原生 HTML / CSS / JavaScript，零构建、零框架；所有图形用 Canvas 2D 绘制。
 - 修改前端后无需重启后端（刷新窗口即可）；修改 Python 代码后需要重启服务。
 - 配置项集中在 `core/config.py`；AI 工具定义在 `core/ai.py` 的 `TOOLS` 中（`tools_for_settings` 按技能开关过滤 `easyeda_skill`，`EASYEDA_SKILL_PROMPT` / `EASYEDA_SKILL_DISABLED_PROMPT` 与 `builtin_skill_sections()` 负责内置规则 / 两个内置 Skill 提示词的只读拼装（两个 Skill 原文来自 `skills/easyeda-api/SKILL.md` 与 `skills/lceda-pro-review/SKILL.md`）；嘉立创在编辑器里执行的快照脚本是 `core/jlc_snapshot.js`；MCP 客户端在 `core/mcp.py`；受控写入的提议/校验/备份/确认/撤销逻辑在 `core/server.py`；库存工作区业务（清单导入核对、台账、采购、导出、立创核验与线程安全 `InventoryService`）在 `core/inventory.py`，HTTP 路由在 `core/server.py`，前端渲染与弹窗在 `static/app.js`（`inv*` 函数）与 `static/app.css`（`.inv-*` 样式）。内置 EasyEDA API Skill 的加载 / 文档检索 / 启用开关在 `core/easyeda_skill.py`（纯文档约束，不启动 Bridge），连接中心两列并排卡片、只保留矢量分析视图的板图 / AI 副驾面板顶部的「画板约束技能」开关与设置页只读内置 + 补充约束编辑在 `static/app.js`（`renderConnect` / `renderSettings` / `renderAiTools` / `renderBoardSide` / `toggleSkill`），样式为 `static/app.css` 的 `.jlc-unified-*` / `.connect-grid` / `.settings-builtin*` / `.ai-side-tools` / `.skill-toggle` / `.skill-switch`。
@@ -543,6 +554,8 @@ AI 副驾的立创商城工具复用库存工作区的同一份授权（`data\in
 **v0.3.21 离线打开本地工程（不依赖嘉立创 EDA）**：① 新增 `core/local_project.py` 作为纯标准库离线解析器：`.eprj3` 读取工程描述与 `pcb/*.epcb2` 的 V3 日志文档，按 `(type,id)` 的 `ticket` 重放最终状态（空数据行按删除处理），解析板框、图层、器件、封装焊盘 / 独立焊盘、走线、过孔、铺铜边框、`POURED` 实际铺铜（把同一铺铜的多个 `pourFill` 合并为一个 fill）与 `FILL` 实心铜皮；`.eprj2` 以 SQLite 只读方式打开，PCB 文档 `dataStr` 为 V3 日志时复用同一 V3 解析，旧版 V2 位置数组日志也支持，并从 `components` / `devices` / `attributes` 表补全封装与器件属性；输出统一走 `normalize_jlc_raw` / `finalize_snapshot`，标记 `source=local`、`offline=true`、`local_readonly=true`、`local_format`、`project_path`，`drc.state=unknown`。② `core/server.py`：新增 `POST /api/local/open`（`{"path": "..."}`，失败返回中文错误与 `NOT_FOUND` / `UNSUPPORTED_FORMAT`）；`load_local()` 切换本地快照时主动断开嘉立创挂接并重置选中 / 高亮 / 预览；本地模式下「同步板图」即重新读取磁盘工程文件（前端按钮显示「重新读取」）；重启时本地缓存自动重读，文件缺失标 stale；`run_drc` 返回「离线板图没有实时 DRC 数据」，`_write_block_reason` / `_jlc_control` 对本地快照返回只读提示，`select_component` / `highlight_net` / 清除高亮仍可在本地工作台执行。③ `core/ai.py`：系统提示词与 `build_board_context` 区分「本地工程文件离线解析快照」，明确可做只读分析、不可声称改板 / 保存 / 运行实时 DRC，`drc.state=unknown` 不代表通过。④ `static/app.js`：「打开本地工程」弹窗默认「离线查看板图」模式（可切「用嘉立创 EDA 打开」），`.eprj3` / `.eprj2` 在连接页同时显示橙色「离线查看」与「嘉立创」；顶栏 / 左栏 / 概览 / AI 欢迎卡 / 连接页显示本地只读标识与说明；新增 `openLocalFromPath()`、`openLocalProjectByIndex()`、`syncBoard()` 本地重读分支。⑤ 实测：官方 `eprj3-example.eprj3` → 12 器件 / 25 焊盘 / 2 网络 / 2 走线 / 0 过孔 / 2 块铺铜（顶层 681.02 mm²、底层 847.18 mm²），全部焊盘与嘉立创实时快照 0 差异；真实「考核2」V3 日志备份（仅用于验证解析器）40/41 器件位置旋转一致、216/216 对应焊盘 0 差异；`.eprj2` 快速入门示例 → 33 器件 / 83 焊盘 / 17 网络 / 98 走线 / 4 块填充铜皮，97/97 贴近焊盘的走线端点网络吻合；`示例工程_FPC补强设计.eprj2` / `示例工程_彩色丝印设计.eprj2`（2 过孔）可读，无 PCB 的 `3D外壳设计` / `面板打印设计` 返回明确错误；无头浏览器（1600×1000）验证两种格式均在 PCB / 原理图工作区正确渲染、弹窗模式切换与连接页入口正常、无 JS 报错；离线只读动作 API 实测 `select_component` / `highlight_net` 成功、`run_drc` 返回只读提示。`APP_VERSION` 升至 `0.3.21`，`README.md`、`CHANGELOG.md` 同步更新并推送 GitHub。
 
 **v0.3.22 AI 副驾精简为纯对话界面**：删除 `renderWelcome()` 与 `#chatWelcome` 欢迎卡片（「你好，我是你的板图 AI 副驾」及审查这块板 / 解释 U3 / 检查电源与地 / 找出未连接四个示例按钮），删除 `renderQuickPrompts()`、`#quickPrompts` 快捷条（全面审查 / 电源与地 / 未连接网络 / 解释选中器件）及对应点击事件和 `S.ui.quickPrompts` / `promptSeq` 状态；`boot()` 只保留 `#chatList`，`renderAiChrome()` 只同步输入框状态与上下文；`static/index.html` 输入框占位改为「输入问题，向 AI 副驾提问…」，`static/app.css` 删除 `.welcome-*` / `.suggest-*` / `.quick-*` 无用样式。标题栏、画板约束开关、对话记录区（含按工程恢复的历史消息、思考块、工具卡片、变更卡片）和底部输入框全部保留；总览页「AI 快捷指令」卡片与审查页快捷入口不变。实测无头 Chrome 1600×1000 / 1366×768：上述元素与文案在 `#aiPanel` 中均不存在，输入框输入后发送按钮启用、清空后禁用，对话区高度 746px / 514px，控制台无报错。`APP_VERSION` 升至 `0.3.22`，`README.md`、`CHANGELOG.md` 同步更新并推送 GitHub。
+
+**v0.3.27 AI 副驾新增本地离线语音输入**：① 后端新增 `core/speech.py`：使用 `sherpa-onnx + SenseVoice Small int8` 在本机离线识别，仅接受 WAV（PCM 8/16/24/32 bit、单 / 多声道、任意采样率自动转 16 kHz 单声道），限制 0.2–60 秒，懒加载识别器（首次约 1 秒，单次 5 秒语音约 0.15–0.3 秒），带独立解码锁；只返回文字 / 语言 / 时长，不落盘音频。`core/server.py` 新增 `GET /api/ai/voice/status` 与 `POST /api/ai/transcribe`（支持原始 WAV 二进制与 JSON `audio_base64`，对无效 WAV / 过短 / 过长 / 缺少引擎或模型返回带中文提示的结构化错误）。新增 `scripts/setup_voice_model.py` 从 ModelScope 下载 SenseVoice 模型（约 153 MB 压缩包，解压约 229 MB）到 `models/`，GitHub 作为回退；`models/` 加入 `.gitignore`；`requirements.txt` 增加 `numpy`、`sherpa-onnx`。② 前端 `static/index.html` / `app.css` / `app.js`：AI 副驾输入框左侧新增麦克风按钮（`#btnMic`），点击开始录音（按钮红色脉冲、输入框占位与底部提示显示「正在聆听 00:01 · 再点麦克风结束（最长 60 秒）」），再点一次结束并显示「正在识别语音…」，识别结果自动填入输入框，已有文字时智能追加；不会自动发送。浏览器用 Web Audio AudioWorklet（降级 ScriptProcessor）采集单声道 PCM，用 `OfflineAudioContext` 重采样为 16 kHz 后编码为 16-bit PCM WAV 上传；带静音 / 过短检测、麦克风权限被拒 / 未检测到 / 被占用等中文提示；录音中按 Enter 或点发送会先结束录音，切到其他工作区自动取消并释放麦克风；`#composerTip` 识别完成后短暂显示绿色成功提示并自动恢复原说明；`refreshVoiceStatus()` 启动时检查状态，不可用点击时给出安装指引。③ 实测：示例中文语音 `开饭时间早上9点至下午5点。` 经 API 原始 WAV 1.31 秒（含首次加载 1.1 秒）、二次 JSON Base64 0.17 秒；Chrome 无头假麦克风端到端实测 1600×900 与 1366×768：点击麦克风 → 录音 6 秒（按钮 recording、计时 00:06）→ 再点进入 transcribing → 0.3 秒内识别并填入输入框、发送按钮启用、“已识别并填入输入框”绿色提示正常；已有「检查一下」时追加为「检查一下开饭时间早上9点至下午5点。」；两次循环 26 秒内完成，页面无横向溢出、控制台 `errors=[]`；无效 WAV 返回 `INVALID_AUDIO` 中文提示。`APP_VERSION` 升至 `0.3.27`，`README.md`、`CHANGELOG.md` 同步更新并推送 GitHub。
 
 **后续可以接着做**：
 

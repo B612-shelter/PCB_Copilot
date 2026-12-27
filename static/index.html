@@ -62,6 +62,7 @@
   <symbol id="i-chevron-up" viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></symbol>
   <symbol id="i-think" viewBox="0 0 24 24"><path d="M9.5 18h5M10.5 21h3M12 3a6.5 6.5 0 00-4.2 11.5c.8.7 1.2 1.5 1.2 2.5h6c0-1 .4-1.8 1.2-2.5A6.5 6.5 0 0012 3z"/></symbol>
   <symbol id="i-grid" viewBox="0 0 24 24"><path d="M4 9h16M4 15h16M9 4v16M15 4v16"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="2.5" width="6" height="11.5" rx="3"/><path d="M5.5 11.2a6.5 6.5 0 0013 0M12 17.7V21M8.5 21h7"/></symbol>
 </svg>
 
 <!-- ===================== 应用外壳 ===================== -->
@@ -170,13 +171,16 @@
         <div class="ai-messages" id="aiMessages"></div>
         <div class="ai-composer">
           <div class="composer-box" id="composerBox">
+            <button class="mic-btn" id="btnMic" type="button" title="语音输入（点击开始说话，再点一次结束）" aria-label="语音输入" aria-pressed="false">
+              <svg class="ic"><use href="#i-mic"/></svg>
+            </button>
             <textarea id="chatInput" rows="1" placeholder="输入问题，向 AI 副驾提问…"></textarea>
             <button class="send-btn" id="btnSend" type="button" title="发送 (Enter)">
               <svg class="ic"><use href="#i-send"/></svg>
             </button>
           </div>
           <div class="composer-foot">
-            <span><svg class="ic"><use href="#i-info"/></svg>AI 可能会出错，请结合原理图与嘉立创 DRC 核对</span>
+            <span id="composerTip"><svg class="ic"><use href="#i-info"/></svg>AI 可能会出错，请结合原理图与嘉立创 DRC 核对</span>
             <span class="ctx-chip" id="ctxChip">上下文：整板</span>
           </div>
         </div>

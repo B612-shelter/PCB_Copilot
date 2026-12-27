@@ -14,6 +14,9 @@ venv/
 dist/
 build/
 
+# 本地语音识别模型（约 228 MB，不随仓库提交；首次运行 python scripts/setup_voice_model.py 下载）
+models/
+
 # 编辑器 / 系统
 .vscode/
 .idea/

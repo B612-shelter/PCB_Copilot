@@ -4,6 +4,26 @@
 > 仓库：https://github.com/B612-shelter/PCB_Copilot
 > 本文件按版本持续记录迭代内容，配合 GitHub 提交历史作为连续开发记录。
 
+## 2026-12-27 · v0.3.27 — AI 副驾新增本地离线语音输入（SenseVoice + sherpa-onnx）
+
+- **需求背景**：用户反馈在 AI 副驾打字太费事，希望增加语音输入。要求与本机工作台一致：不额外购买 / 配置语音 API，录音不上传云端，识别后填入 AI 副驾输入框供核对发送。
+- **后端：本地离线语音识别（`core/speech.py` 新增，`core/server.py`）**
+  - 新增 `core/speech.py`：使用 `sherpa-onnx` 的 `OfflineRecognizer.from_sense_voice` 加载 `models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17`（SenseVoice Small int8，支持中文 / 英文及中英混说 / 日 / 韩 / 粤语，自动标点与 ITN）。模型懒加载 + 独立解码锁，首次识别约 1 秒，之后 5 秒语音约 0.15–0.3 秒；全程本地 CPU 推理，音频只在内存处理、不落盘、不上传外网。
+  - WAV 解码：支持 PCM 8 / 16 / 24 / 32 bit、单 / 多声道、任意采样率（自动线性重采样到 16 kHz 单声道）；限制 0.2–60 秒；清理 SenseVoice 输出的语言标签并合并中文间多余空格；返回 `text / empty / lang / emotion / event / duration_sec / elapsed_ms / decode_ms / engine`。
+  - `core/server.py`：新增 `GET /api/ai/voice/status`（返回引擎 / 模型 / numpy 是否就绪、说明与 `python scripts/setup_voice_model.py` 安装命令）与 `POST /api/ai/transcribe`（支持原始 WAV 二进制 `Content-Type: audio/wav` 与 JSON `audio_base64` 两种调用；上限 16 MB；无效 WAV、过短、过长、缺少引擎 / 模型均返回带中文提示的结构化错误码 `INVALID_AUDIO` / `AUDIO_TOO_SHORT` / `AUDIO_TOO_LONG` / `VOICE_ENGINE_MISSING` / `VOICE_MODEL_MISSING`）。
+  - 新增 `scripts/setup_voice_model.py`：从 ModelScope 镜像下载 SenseVoice int8 模型压缩包（约 153 MB，解压约 229 MB）并只解压所需文件到 `models/`，失败时回退 GitHub Release；`models/` 加入 `.gitignore`（不随仓库提交）；`requirements.txt` 增加 `numpy>=1.24`、`sherpa-onnx>=2.0.4`。
+- **前端：麦克风按钮与录音转写交互（`static/index.html` / `app.css` / `app.js`）**
+  - AI 副驾输入框左侧新增麦克风按钮 `#btnMic`（新增 `i-mic` 图标）；点击开始录音：按钮红色渐变脉冲、输入框占位改为「正在聆听… 说完再点一下麦克风结束」、底部说明区 `#composerTip` 显示「● 正在聆听 00:01 · 再点麦克风结束（最长 60 秒）」并每 250ms 刷新计时，60 秒自动停止。
+  - 再点一次（或按 Enter / 点发送按钮）结束录音并进入「正在识别语音…」：按钮橙色脉冲、输入框禁用发送、底部显示识别状态；识别成功后结果填入输入框（已有文字时智能追加，中英文之间按需加空格），发送按钮启用，底部短暂显示绿色「已识别并填入输入框：…」，焦点与光标移到末尾；不自动发送。
+  - 采集链路：`getUserMedia`（单声道、回声消除、降噪、自动增益）→ `AudioContext` + `AudioWorklet`（Blob 内联 PCM 采集处理器，降级 `ScriptProcessor`）→ `OfflineAudioContext` 重采样到 16 kHz（降级线性插值）→ 前端编码 16-bit PCM WAV → `POST /api/ai/transcribe`。
+  - 状态与容错：`S.ui.voice` 管理 idle / starting / recording / transcribing 与提示；静音（peak / RMS 阈值）和过短录音本地拦截并提示；麦克风权限被拒绝（`NotAllowedError`）、未检测到设备（`NotFoundError`）、被其他程序占用（`NotReadableError`）、不支持录音等均有中文 toast + 底部提示；离开板图工作区自动取消录音并释放麦克风；`beforeunload` 释放资源；页面启动时 `refreshVoiceStatus()` 检查 `/api/ai/voice/status`，不可用时点击按钮提示安装步骤。
+  - 样式：新增 `.mic-btn`、`.mic-btn.recording`、`.mic-btn.transcribing`、`.voice-dot`、`#composerTip` 状态颜色与 `micPulse / micBusy / voiceBlink` 动画；输入框盒子 `padding` 调整为 7px，1600×900 与 1366×768 下麦克风、输入框、发送按钮同一行对齐。
+- **实测**：
+  - 模块 / API：`voice_status()` 返回 ready；示例中文语音（`开饭时间早上9点至下午5点。`，5.62 秒）首次原始 WAV 请求 1311 ms（含模型加载 1106 ms），第二次 JSON Base64 请求 171 ms，识别结果一致；无效 WAV 返回 `INVALID_AUDIO` 中文错误。
+  - 浏览器端到端（Chrome 151 无头 + `--use-fake-device-for-media-stream` + 中文示例 WAV 作为假麦克风输入）：1600×900 页面启动后麦克风按钮标题显示「本地离线转写，不上传音频」；点击后进入 recording（`mic-btn recording`，占位与提示更新，计时 00:01 → 00:06）；再点进入 transcribing（按钮禁用、提示「正在识别语音…」）；约 0.3 秒后返回 idle，输入框填入「开饭时间早上9点至下午5点。」，发送按钮由禁用变可用，底部绿色提示「已识别并填入输入框：开饭时间早上9点至下午5点。」；已有「检查一下」时第二次语音追加为「检查一下开饭时间早上9点至下午5点。」。
+  - 布局：1600×900 下 AI 面板宽 372px、输入框 349×49px，麦克风 / 发送按钮均 33×33px 与输入框左 / 右对齐；1366×768 下 AI 面板宽 344px、输入框 321×49px，无横向溢出；两次端到端循环控制台 `errors=[]`。服务重启后 `/api/health` 版本 `0.3.27`。
+  - 已清理：测试未写入用户工程与对话历史，测试用假麦克风 WAV / 截图仅保存在 `%TEMP%\pcb_voice_test`（非交付）；真实模型保留在 `models/` 供直接使用；测试完成后关闭无头 Chrome 与测试标签页。
+
 ## 2026-12-27 · v0.3.26 — 删除板图 PCB / 原理图预览，新增嘉立创选中实时联动与 AI 上下文注入
 
 - **需求背景**：用户明确工作台定位为与嘉立创 EDA 并行、帮助加速使用嘉立创的辅助工具而非替代品：① 删除板图工作区里的 PCB 画布预览与原理图预览（用户称“快照功能”），但保留「同步板图」并确保 AI 仍能读取整块板图（器件、焊盘、网络、走线、过孔、铺铜、DRC）；② 在嘉立创 EDA 中点击 / 框选 / 高亮器件、焊盘、走线、过孔或铺铜后，工作台与右侧 AI 副驾实时识别“当前选中的对象”，可直接围绕它提问。

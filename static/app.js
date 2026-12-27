@@ -179,6 +179,16 @@
       dragged: false,
       toolRefreshTimer: null,
       syncPromise: null,
+      voice: {
+        state: 'idle',
+        startedAt: 0,
+        elapsed: 0,
+        timer: null,
+        notice: null,
+        noticeTimer: null,
+        available: null,
+        status: null,
+      },
     },
   };
 
@@ -2538,8 +2548,385 @@ function constraintState() {
         btn.title = '发送（Enter）';
         btn.disabled = !(input && input.value.trim());
       }
+    syncVoiceUi();
     }
+  }
+
+  // ========================================================================
+  // AI 副驾：本地离线语音输入（麦克风 → 16 kHz WAV → SenseVoice 转写）
+  // ========================================================================
+  const VOICE_MAX_SEC = 60;
+  const CHAT_PLACEHOLDER = '输入问题，向 AI 副驾提问…';
+  const VOICE_PLACEHOLDER = '正在聆听… 说完再点一下麦克风结束';
+  const VOICE_TRANSCRIBING_PLACEHOLDER = '正在识别语音…';
+  let voiceRec = null;
+
+  function fmtVoiceSec(sec) {
+    const s = Math.max(0, Math.floor(Number(sec) || 0));
+    return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  }
+
+  function clearVoiceNotice() {
+    const v = S.ui.voice;
+    if (v.noticeTimer) { clearTimeout(v.noticeTimer); v.noticeTimer = null; }
+    v.notice = null;
+  }
+
+  function setVoiceNotice(text, kind = 'info', ms = 3600) {
+    const v = S.ui.voice;
+    if (v.noticeTimer) { clearTimeout(v.noticeTimer); v.noticeTimer = null; }
+    v.notice = { text: String(text || ''), kind };
+    v.noticeTimer = setTimeout(() => {
+      v.noticeTimer = null;
+      if (v.state === 'idle') { v.notice = null; syncVoiceUi(); }
+    }, ms);
+    syncVoiceUi();
+  }
+
+  function syncVoiceUi() {
+    const v = S.ui.voice;
+    const btn = $('#btnMic'), tip = $('#composerTip'), input = $('#chatInput');
+    const recording = v.state === 'recording';
+    const transcribing = v.state === 'transcribing';
+    const starting = v.state === 'starting';
+    if (btn) {
+      btn.classList.toggle('recording', recording);
+      btn.classList.toggle('transcribing', transcribing);
+      btn.disabled = starting || transcribing;
+      btn.setAttribute('aria-pressed', recording ? 'true' : 'false');
+      if (recording) btn.title = '停止录音并识别（再点一次）';
+      else if (transcribing) btn.title = '正在识别语音…';
+      else if (starting) btn.title = '正在请求麦克风权限…';
+      else if (v.available === false) btn.title = `语音输入暂不可用：${v.status?.message || '本地语音模型未就绪'}`;
+      else btn.title = '语音输入（点击开始说话，再点一次结束；本地离线转写，不上传音频）';
     }
+    if (input) {
+      if (recording) input.placeholder = VOICE_PLACEHOLDER;
+      else if (transcribing) input.placeholder = VOICE_TRANSCRIBING_PLACEHOLDER;
+      else input.placeholder = CHAT_PLACEHOLDER;
+    }
+    if (tip) {
+      const key = `${v.state}|${v.notice ? `${v.notice.kind}|${v.notice.text}` : ''}`;
+      if (tip.dataset.voiceKey !== key) {
+        tip.dataset.voiceKey = key;
+        if (starting) {
+          tip.className = 'voice-busy';
+          tip.innerHTML = `${icon('mic')}<span>正在请求麦克风权限…</span>`;
+        } else if (recording) {
+          tip.className = 'voice-active';
+          tip.innerHTML = `<i class="voice-dot"></i><span>正在聆听 <span id="voiceElapsed">${fmtVoiceSec(v.elapsed || 0)}</span> · 再点麦克风结束（最长 ${VOICE_MAX_SEC} 秒）</span>`;
+        } else if (transcribing) {
+          tip.className = 'voice-busy';
+          tip.innerHTML = `${icon('think')}<span>正在识别语音…</span>`;
+        } else if (v.notice) {
+          const kind = v.notice.kind || 'info';
+          tip.className = kind === 'ok' ? 'voice-ok' : kind === 'error' ? 'voice-err' : kind === 'warn' ? 'voice-warn' : 'voice-busy';
+          tip.innerHTML = `${icon(kind === 'ok' ? 'check' : kind === 'info' ? 'info' : 'alert')}<span>${esc(v.notice.text)}</span>`;
+        } else {
+          tip.className = '';
+          tip.innerHTML = `${icon('info')}AI 可能会出错，请结合原理图与嘉立创 DRC 核对`;
+        }
+      }
+    }
+  }
+
+  async function refreshVoiceStatus() {
+    const v = S.ui.voice;
+    try {
+      const data = await apiGet('/api/ai/voice/status');
+      const st = (data && data.voice) || {};
+      v.status = st;
+      v.available = !!st.ready;
+    } catch (e) {
+      v.status = { ready: false, message: '无法读取语音识别状态，请确认工作台服务已更新并重启' };
+      v.available = false;
+    }
+    syncVoiceUi();
+  }
+
+  function voiceErrorText(err) {
+    const name = (err && err.name) || '';
+    if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'PermissionDeniedError') {
+      return '麦克风权限被拒绝。请点击浏览器地址栏左侧的站点图标 → 允许使用麦克风，然后重试。';
+    }
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+      return '没有检测到可用麦克风，请确认麦克风已连接并启用。';
+    }
+    if (name === 'NotReadableError' || name === 'TrackStartError') {
+      return '麦克风无法读取，可能被其他程序占用，请关闭录音或会议软件后重试。';
+    }
+    if (name === 'OverconstrainedError') {
+      return '当前麦克风不支持所需录音参数，请在系统声音设置里更换输入设备后重试。';
+    }
+    if (name === 'AbortError') return '麦克风启动被中断，请重试。';
+    return (err && err.message) ? err.message : '麦克风启动失败';
+  }
+
+  async function createWavRecorder(stream) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) throw new Error('当前浏览器不支持 Web Audio，无法录音');
+    const ctx = new AC();
+    try { await ctx.resume(); } catch (e) { /* ignore */ }
+    const source = ctx.createMediaStreamSource(stream);
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    const chunks = [];
+    let node = null;
+    let workletUrl = null;
+    try {
+      if (!ctx.audioWorklet || typeof AudioWorkletNode === 'undefined') throw new Error('no worklet');
+      const code = "class PcbPcmCapture extends AudioWorkletProcessor { process(inputs) { const input = inputs[0]; if (input && input[0] && input[0].length) { this.port.postMessage(input[0].slice()); } return true; } } registerProcessor('pcb-pcm-capture', PcbPcmCapture);";
+      workletUrl = URL.createObjectURL(new Blob([code], { type: 'application/javascript' }));
+      await ctx.audioWorklet.addModule(workletUrl);
+      node = new AudioWorkletNode(ctx, 'pcb-pcm-capture', {
+        numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1, channelCountMode: 'explicit', channelInterpretation: 'speakers',
+      });
+      node.port.onmessage = (ev) => { const d = ev.data; if (d && d.length) chunks.push(d); };
+    } catch (e) {
+      node = ctx.createScriptProcessor(4096, 1, 1);
+      node.onaudioprocess = (ev) => { const d = ev.inputBuffer.getChannelData(0); chunks.push(new Float32Array(d)); };
+    } finally {
+      if (workletUrl) { try { URL.revokeObjectURL(workletUrl); } catch (e) { /* ignore */ } }
+    }
+    source.connect(node);
+    node.connect(gain);
+    gain.connect(ctx.destination);
+    let stopped = false;
+    return {
+      sampleRate: ctx.sampleRate,
+      async stop() {
+        if (stopped) return { samples: new Float32Array(0), sampleRate: ctx.sampleRate, duration: 0 };
+        stopped = true;
+        try { await new Promise((r) => setTimeout(r, 70)); } catch (e) { /* ignore */ }
+        try {
+          if (node.port) node.port.onmessage = null;
+          if (node.onaudioprocess) node.onaudioprocess = null;
+          source.disconnect(); node.disconnect(); gain.disconnect();
+        } catch (e) { /* ignore */ }
+        try { stream.getTracks().forEach((t) => t.stop()); } catch (e) { /* ignore */ }
+        try { if (ctx.state !== 'closed') await ctx.close(); } catch (e) { /* ignore */ }
+        let total = 0;
+        for (const c of chunks) total += c.length;
+        const out = new Float32Array(total);
+        let off = 0;
+        for (const c of chunks) { out.set(c, off); off += c.length; }
+        chunks.length = 0;
+        return { samples: out, sampleRate: ctx.sampleRate, duration: out.length / ctx.sampleRate };
+      },
+    };
+  }
+
+  async function resampleVoiceTo16k(samples, srcRate) {
+    if (!srcRate || Math.abs(srcRate - 16000) < 1) return samples;
+    try {
+      const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+      if (OAC && samples.length > 1) {
+        const targetLen = Math.max(1, Math.round(samples.length * 16000 / srcRate));
+        const oc = new OAC(1, targetLen, 16000);
+        const buf = oc.createBuffer(1, samples.length, srcRate);
+        if (buf.copyToChannel) buf.copyToChannel(samples, 0);
+        else buf.getChannelData(0).set(samples);
+        const src = oc.createBufferSource();
+        src.buffer = buf;
+        src.connect(oc.destination);
+        src.start(0);
+        const rendered = await oc.startRendering();
+        const out = rendered.getChannelData(0);
+        return out.slice ? out.slice() : out;
+      }
+    } catch (e) { /* fall through to linear interpolation */ }
+    const ratio = srcRate / 16000;
+    const outLen = Math.max(1, Math.round(samples.length / ratio));
+    const out = new Float32Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      const pos = i * ratio;
+      const i0 = Math.floor(pos);
+      const frac = pos - i0;
+      const i1 = Math.min(samples.length - 1, i0 + 1);
+      out[i] = (samples[i0] || 0) * (1 - frac) + (samples[i1] || 0) * frac;
+    }
+    return out;
+  }
+
+  function encodeWavBlob(samples, sampleRate = 16000) {
+    const len = samples.length;
+    const buffer = new ArrayBuffer(44 + len * 2);
+    const view = new DataView(buffer);
+    const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + len * 2, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    view.setUint32(40, len * 2, true);
+    let off = 44;
+    for (let i = 0; i < len; i++) {
+      const s = Math.max(-1, Math.min(1, samples[i] || 0));
+      view.setInt16(off, s < 0 ? Math.round(s * 32768) : Math.round(s * 32767), true);
+      off += 2;
+    }
+    return new Blob([buffer], { type: 'audio/wav' });
+  }
+
+  function insertDictation(text) {
+    const input = $('#chatInput');
+    if (!input) return;
+    const cur = String(input.value || '');
+    const trimmed = cur.replace(/\s+$/, '');
+    let next = text;
+    if (trimmed) {
+      const last = trimmed.slice(-1);
+      const first = text.slice(0, 1);
+      const needSpace = /[A-Za-z0-9]/.test(last) || /[A-Za-z0-9]/.test(first);
+      next = trimmed + (needSpace ? ' ' : '') + text;
+    }
+    input.value = next;
+    autoGrowInput(input);
+    try { input.focus(); input.setSelectionRange(next.length, next.length); } catch (e) { /* ignore */ }
+    syncComposer();
+  }
+
+  function cancelVoiceCapture() {
+    const v = S.ui.voice;
+    const rec = voiceRec;
+    voiceRec = null;
+    if (v.timer) { clearInterval(v.timer); v.timer = null; }
+    if (rec) { try { rec.stop(); } catch (e) { /* ignore */ } }
+    if (v.state === 'recording' || v.state === 'starting') {
+      v.state = 'idle';
+      v.elapsed = 0;
+      syncVoiceUi();
+    }
+  }
+
+  async function handleMicClick() {
+    const v = S.ui.voice;
+    if (v.state === 'recording') { stopVoiceRecording(false); return; }
+    if (v.state === 'starting' || v.state === 'transcribing') return;
+    if (v.available === false) {
+      toast(`语音输入暂不可用：${v.status?.message || '本地语音识别模型未就绪'}`, 'error', 5400);
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      toast('当前浏览器不支持麦克风录音，请使用 Chrome 或 Edge 打开工作台。', 'error', 4600);
+      return;
+    }
+    clearVoiceNotice();
+    v.state = 'starting';
+    v.elapsed = 0;
+    v.startedAt = 0;
+    syncVoiceUi();
+    let stream = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        video: false,
+      });
+      if (v.state !== 'starting') {
+        try { stream.getTracks().forEach((t) => t.stop()); } catch (e) { /* ignore */ }
+        return;
+      }
+      const rec = await createWavRecorder(stream);
+      voiceRec = rec;
+      v.state = 'recording';
+      v.startedAt = Date.now();
+      v.elapsed = 0;
+      if (v.timer) clearInterval(v.timer);
+      v.timer = setInterval(() => {
+        if (v.state !== 'recording') return;
+        v.elapsed = Math.floor((Date.now() - v.startedAt) / 1000);
+        const el = $('#voiceElapsed');
+        if (el) el.textContent = fmtVoiceSec(v.elapsed);
+        if (v.elapsed >= VOICE_MAX_SEC) stopVoiceRecording(false);
+      }, 250);
+      syncVoiceUi();
+    } catch (err) {
+      if (stream) { try { stream.getTracks().forEach((t) => t.stop()); } catch (e) { /* ignore */ } }
+      voiceRec = null;
+      v.state = 'idle';
+      const msg = voiceErrorText(err);
+      setVoiceNotice(msg, 'error', 5200);
+      toast(msg, 'error', 5200);
+    }
+  }
+
+  async function stopVoiceRecording(cancel = false) {
+    const v = S.ui.voice;
+    if (v.state !== 'recording') return;
+    if (v.timer) { clearInterval(v.timer); v.timer = null; }
+    v.elapsed = Math.floor((Date.now() - v.startedAt) / 1000);
+    const rec = voiceRec;
+    voiceRec = null;
+    if (!rec) { v.state = 'idle'; syncVoiceUi(); return; }
+    let audio = null;
+    try { audio = await rec.stop(); } catch (e) { audio = null; }
+    if (cancel) { v.state = 'idle'; v.elapsed = 0; syncVoiceUi(); return; }
+    if (!audio || !audio.samples || audio.samples.length < 1600) {
+      v.state = 'idle';
+      setVoiceNotice('说话时间太短，请再点麦克风重新说一次', 'warn', 4400);
+      toast('说话时间太短，请再点麦克风重新说一次', 'warn');
+      return;
+    }
+    let peak = 0;
+    let sumSq = 0;
+    let count = 0;
+    for (let i = 0; i < audio.samples.length; i += 7) {
+      const a = audio.samples[i];
+      const abs = Math.abs(a);
+      if (abs > peak) peak = abs;
+      sumSq += a * a;
+      count += 1;
+    }
+    const rms = Math.sqrt(sumSq / Math.max(1, count));
+    if (peak < 0.004 || rms < 0.0005) {
+      v.state = 'idle';
+      setVoiceNotice('没有录到声音，请检查麦克风是否静音或靠近一点再试', 'warn', 4800);
+      toast('没有录到声音，请检查麦克风是否静音或靠近一点再试', 'warn');
+      return;
+    }
+    v.state = 'transcribing';
+    syncVoiceUi();
+    try {
+      const samples16 = await resampleVoiceTo16k(audio.samples, audio.sampleRate);
+      const wav = encodeWavBlob(samples16, 16000);
+      const resp = await fetch('/api/ai/transcribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'audio/wav' },
+        body: wav,
+      });
+      let data = null;
+      try { data = await resp.json(); } catch (e) { data = null; }
+      if (!resp.ok || !data || data.ok === false) {
+        const e = (data && data.error) || {};
+        const err = new Error(e.message || `语音识别失败（HTTP ${resp.status}）`);
+        err.hint = e.hint || '';
+        throw err;
+      }
+      const text = String(data.text || '').trim();
+      v.state = 'idle';
+      if (!text) {
+        setVoiceNotice('没有识别到语音，请靠近麦克风再试一次', 'warn', 4600);
+        toast('没有识别到语音，请靠近麦克风再试一次', 'warn');
+        return;
+      }
+      insertDictation(text);
+      setVoiceNotice(`已识别并填入输入框：${text.length > 24 ? text.slice(0, 24) + '…' : text}`, 'ok', 4800);
+    } catch (err) {
+      v.state = 'idle';
+      const msg = (err && err.message) ? err.message : '语音识别失败，请重试';
+      const hint = err && err.hint ? `（${err.hint}）` : '';
+      setVoiceNotice(`${msg}${hint}`, 'error', 5400);
+      toast(`${msg}${hint}`, 'error', 5400);
+    }
+    syncVoiceUi();
+  }
 
   function renderAiChrome() {
     const snap = getSnap();
@@ -4985,6 +5372,9 @@ function constraintState() {
   // ========================================================================
   function setView(view, { save = true } = {}) {
     if (!VIEWS.includes(view)) view = 'overview';
+    if (view !== 'board' && (S.ui.voice.state === 'recording' || S.ui.voice.state === 'starting')) {
+      cancelVoiceCapture();
+    }
     S.view = view;
     $$('.view').forEach((el) => el.classList.toggle('active', el.dataset.view === view));
     $$('.rail-item').forEach((el) => el.classList.toggle('active', el.dataset.view === view));
@@ -5052,6 +5442,15 @@ function constraintState() {
     const input = $('#chatInput');
     input?.addEventListener('input', () => { autoGrowInput(input); syncComposer(); });
     input?.addEventListener('keydown', (e) => {
+      const vs = S.ui.voice.state;
+      if (vs === 'recording') {
+        if (e.key === 'Enter') { e.preventDefault(); stopVoiceRecording(false); }
+        return;
+      }
+      if (vs === 'starting' || vs === 'transcribing') {
+        if (e.key === 'Enter') e.preventDefault();
+        return;
+      }
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
         if (S.ui.streaming) return;
@@ -5059,11 +5458,16 @@ function constraintState() {
         if (v) sendChat(v);
       }
     });
+    $('#btnMic')?.addEventListener('click', () => { handleMicClick(); });
     $('#btnSend')?.addEventListener('click', () => {
       if (S.ui.streaming) { stopChat(); return; }
+      const vs = S.ui.voice.state;
+      if (vs === 'recording') { stopVoiceRecording(false); return; }
+      if (vs === 'starting' || vs === 'transcribing') return;
       const v = input ? input.value.trim() : '';
       if (v) sendChat(v);
     });
+    window.addEventListener('beforeunload', () => { cancelVoiceCapture(); });
     const aiBox = $('#aiMessages');
     aiBox?.addEventListener('click', (e) => {
       const pb = e.target.closest('[data-prompt]');
@@ -5359,6 +5763,7 @@ function constraintState() {
       setView(initView, { save: false });
       refreshBalance();
       setInterval(() => { refreshBalance(); }, 300000);
+      refreshVoiceStatus().catch(() => {});
       refreshJlc().catch(() => {});
       setInterval(() => { if (S.view === 'connect' && !S.ui.syncing && !S.ui.modal) refreshJlc().catch(() => {}); }, 15000);
       // 板图工作区：轮询嘉立创当前选中对象（后台单飞 + 只读，不会打断同步或 AI 改板）
