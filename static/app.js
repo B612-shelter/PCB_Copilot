@@ -126,16 +126,9 @@
     inventory: null,
     jlc: { installed: false, sessions: [], attached_session: null, connected: false, recent_projects: [], version: '', exe_path: '', mcp: null, easyeda_skill: null, allow_ai_writes: true },
     view: 'overview',
-    viewer: null,
-    schViewer: null,
     ui: {
-      docs: null,
-      docsLoading: false,
-      docsSeq: 0,
-      schSheet: '',
-      schSeq: 0,
-      schMode: 'pcb',
-      schCollapsed: false,
+      selectionPollBusy: false,
+      selectionSig: '',
       changes: { byId: {}, order: [] },
       changeBusy: {},
       mcpBusy: false,
@@ -155,8 +148,6 @@
       toolSeq: 0,
       thinkOpen: {},
       netQuery: '',
-      layers: { 1: true, 2: true, silk: true, outline: true, drc: true },
-      hiddenPours: {},
       constraint: { loaded: false, loading: false, text: '', saved_text: '', is_custom: false, sections: [], builtin_chars: 0, total_chars: 0, busy: false, aiBusy: false, aiInstruction: '', aiNotice: '', aiError: '', error: '' },
       selectedViolationId: null,
       bomQuery: '',
@@ -339,1172 +330,6 @@
   }
 
   // ========================================================================
-  // Canvas 板图查看器
-  // ========================================================================
-  class BoardViewer {
-    constructor(canvas, wrap) {
-      this.canvas = canvas;
-      this.wrap = wrap;
-      this.ctx = canvas.getContext('2d');
-      this.snap = null;
-      this.state = {};
-      this.layers = S.ui.layers;
-      this.cssW = 0; this.cssH = 0; this.dpr = 1;
-      this.view = { s: 1, ox: 0, oy: 0, fit: 1 };
-      this._fitted = false;
-      this.hover = null;
-      this.drag = null;
-      this.pulse = null;
-      this._animToken = 0;
-      this._raf = 0; this._rafPulse = 0; this._rafDraw = 0; this._rafHover = 0;
-      this._markers = [];
-      this.onSelect = () => {};
-      this.onViolation = () => {};
-      this.onHover = () => {};
-      this.onViewChange = () => {};
-      this._bind();
-      try {
-        this.ro = new ResizeObserver(() => this.resize());
-        this.ro.observe(wrap);
-      } catch (e) { /* ignore */ }
-    }
-
-    // ---------- 快照 / 尺寸 ----------
-    setSnapshot(snap, { fit = false } = {}) {
-      this.snap = snap;
-      ensureNetColors(snap);
-      this.hover = null;
-      this.pulse = null;
-      cancelAnimationFrame(this._rafPulse);
-      if (fit) {
-        this._fitted = false;
-        if (this.cssW > 0) this.fit(false);
-      } else if (this.cssW > 0) {
-        if (!this._fitted) this.fit(false); else this.draw();
-      }
-    }
-
-    onShow() {
-      this.resize();
-      if (!this._fitted) this.fit(false);
-      else { this.draw(); this._updateHud(); }
-    }
-
-    resize() {
-      const cw = this.wrap.clientWidth, ch = this.wrap.clientHeight;
-      if (cw < 10 || ch < 10) return;
-      if (cw === this.cssW && ch === this.cssH) return;
-      const oldW = this.cssW, oldH = this.cssH;
-      this.cssW = cw; this.cssH = ch;
-      this.dpr = Math.min(window.devicePixelRatio || 1, 2);
-      this.canvas.width = Math.round(cw * this.dpr);
-      this.canvas.height = Math.round(ch * this.dpr);
-      if (!this._fitted) { if (this.snap) this.fit(false); }
-      else {
-        this.view.ox += (cw - oldW) / 2;
-        this.view.oy += (ch - oldH) / 2;
-        this.draw(); this._updateHud();
-      }
-    }
-
-    fit(animate = false) {
-      if (!this.snap || this.cssW < 10 || this.cssH < 10) return;
-      const b = this.snap.bounds || { minX: 0, minY: 0, w: 1000, h: 800 };
-      const bw = Math.max(b.w || 1, 1), bh = Math.max(b.h || 1, 1);
-      const pad = Math.min(64, Math.max(24, Math.min(this.cssW, this.cssH) * 0.09));
-      const s = Math.max(0.0005, Math.min((this.cssW - pad * 2) / bw, (this.cssH - pad * 2) / bh));
-      const ox = (this.cssW - bw * s) / 2 - (b.minX || 0) * s;
-      const oy = (this.cssH - bh * s) / 2 - (b.minY || 0) * s;
-      this.view.fit = s;
-      if (animate) this._animateTo(s, ox, oy, 320);
-      else {
-        this._cancelAnim();
-        this.view.s = s; this.view.ox = ox; this.view.oy = oy;
-        this._fitted = true;
-        this.draw(); this._updateHud();
-      }
-    }
-
-    _cancelAnim() { this._animToken++; cancelAnimationFrame(this._raf); }
-
-    _animateTo(s, ox, oy, ms = 380, done) {
-      this._cancelAnim();
-      const token = this._animToken;
-      const from = { ...this.view };
-      const t0 = performance.now();
-      const step = (now) => {
-        if (token !== this._animToken) return;
-        const t = Math.min(1, (now - t0) / ms);
-        const e = 1 - Math.pow(1 - t, 3);
-        this.view.s = from.s + (s - from.s) * e;
-        this.view.ox = from.ox + (ox - from.ox) * e;
-        this.view.oy = from.oy + (oy - from.oy) * e;
-        this._fitted = true;
-        this.draw();
-        if (t < 1) this._raf = requestAnimationFrame(step);
-        else { this._updateHud(); if (done) done(); }
-      };
-      this._raf = requestAnimationFrame(step);
-    }
-
-    zoomAt(px, py, factor) {
-      if (!this.snap) return;
-      const wx = (px - this.view.ox) / this.view.s, wy = (py - this.view.oy) / this.view.s;
-      const ns = clamp(this.view.s * factor, this.view.fit * 0.35, this.view.fit * 22);
-      this._cancelAnim();
-      this.view.s = ns;
-      this.view.ox = px - wx * ns;
-      this.view.oy = py - wy * ns;
-      this._fitted = true;
-      this.draw(); this._updateHud();
-    }
-
-    zoomBy(factor) { this.zoomAt(this.cssW / 2, this.cssH / 2, factor); }
-
-    worldToScreen(x, y) { return [x * this.view.s + this.view.ox, y * this.view.s + this.view.oy]; }
-    screenToWorld(px, py) { return [(px - this.view.ox) / this.view.s, (py - this.view.oy) / this.view.s]; }
-
-    // ---------- 聚焦 / 飞行 ----------
-    flyToComp(des, { pulse = true } = {}) {
-      const c = getComp(des);
-      if (!c || this.cssW < 10) return;
-      const bb = this.compBBox(c);
-      const fit = this.view.fit;
-      const bySize = Math.min((this.cssW * 0.62) / Math.max(bb.w, 40), (this.cssH * 0.6) / Math.max(bb.h, 40));
-      const targetS = Math.max(fit * 1.25, Math.min(fit * 2.15, bySize));
-      const ns = Math.max(this.view.s, targetS);
-      const ox = this.cssW / 2 - bb.cx * ns;
-      const oy = this.cssH / 2 - bb.cy * ns;
-      this._animateTo(ns, ox, oy, 420, () => {
-        if (pulse) this._startPulse(bb.cx, bb.cy, Math.max(bb.w, bb.h));
-      });
-    }
-
-    flyToPoint(wx, wy, { scale = 2.1, pulse = true, pulseR = 140 } = {}) {
-      if (!isFinite(wx) || !isFinite(wy) || this.cssW < 10) return;
-      const ns = Math.max(this.view.s, this.view.fit * scale);
-      this._animateTo(ns, this.cssW / 2 - wx * ns, this.cssH / 2 - wy * ns, 380, () => {
-        if (pulse) this._startPulse(wx, wy, pulseR);
-      });
-    }
-
-    /** 把待确认变更的「起点 → 目标」一起框进视野（用于 move 预览） */
-    flyToPreview(pv) {
-      if (!this.snap || !pv || !pv.before || !pv.after || this.cssW < 10) return;
-      const srcComp = (this.snap.components || []).find((c) => c.designator === pv.designator);
-      const bb = srcComp ? this.compBBox(srcComp) : { w: 1200, h: 800 };
-      const pad = Math.max(bb.w, bb.h) * 0.55 + 120;
-      const x1 = Number(pv.before.x_mm) / MIL_TO_MM, y1 = Number(pv.before.y_mm) / MIL_TO_MM;
-      const x2 = Number(pv.after.x_mm) / MIL_TO_MM, y2 = Number(pv.after.y_mm) / MIL_TO_MM;
-      if (![x1, y1, x2, y2].every((v) => isFinite(v))) return;
-      const minx = Math.min(x1, x2) - bb.w / 2 - pad, maxx = Math.max(x1, x2) + bb.w / 2 + pad;
-      const miny = Math.min(y1, y2) - bb.h / 2 - pad - 180, maxy = Math.max(y1, y2) + bb.h / 2 + pad + 120;
-      const bw = Math.max(maxx - minx, 1), bh = Math.max(maxy - miny, 1);
-      const edge = Math.min(40, Math.max(18, Math.min(this.cssW, this.cssH) * 0.06));
-      const fit = this.view.fit || 1;
-      const ns = clamp(Math.min((this.cssW - edge * 2) / bw, (this.cssH - edge * 2) / bh), fit * 0.9, fit * 2.0);
-      const cx = (x1 + x2) / 2, cy = (y1 + y2) / 2;
-      this._animateTo(ns, this.cssW / 2 - cx * ns, this.cssH / 2 - cy * ns, 420, () => {
-        this._startPulse(x2, y2, Math.max(bb.w, bb.h) * 0.8);
-      });
-    }
-
-    /** 把待确认的走线/铺铜/过孔变更（before → after）框进视野 */
-    flyToPrimitivePreview(pv) {
-      if (!this.snap || !pv || this.cssW < 10) return;
-      const states = [pv.before, pv.after].filter(Boolean);
-      if (!states.length) return;
-      let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity;
-      const addPt = (xmm, ymm, pad = 0) => {
-        const x = Number(xmm) / MIL_TO_MM, y = Number(ymm) / MIL_TO_MM;
-        if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-        minx = Math.min(minx, x - pad); maxx = Math.max(maxx, x + pad);
-        miny = Math.min(miny, y - pad); maxy = Math.max(maxy, y + pad);
-      };
-      for (const st of states) {
-        if (st.x1_mm !== undefined && st.x1_mm !== null) {
-          const pad = Math.max((Number(st.width_mm) || 0) / MIL_TO_MM / 2, 4) + 30;
-          addPt(st.x1_mm, st.y1_mm, pad); addPt(st.x2_mm, st.y2_mm, pad);
-        } else if (st.x_mm !== undefined && st.x_mm !== null && st.y_mm !== undefined && st.y_mm !== null) {
-          const pad = Math.max((Number(st.diameter_mm) || 0.6) / 2 / MIL_TO_MM, 4) + 35;
-          addPt(st.x_mm, st.y_mm, pad);
-        } else if (Array.isArray(st.rings_mm)) {
-          for (const ring of st.rings_mm) for (const pt of (ring || [])) addPt(pt[0], pt[1], 35);
-        }
-      }
-      if (![minx, miny, maxx, maxy].every(Number.isFinite)) return;
-      const bw = Math.max(maxx - minx, 600), bh = Math.max(maxy - miny, 500);
-      const edge = Math.min(50, Math.max(20, Math.min(this.cssW, this.cssH) * 0.07));
-      const fit = this.view.fit || 1;
-      const ns = clamp(Math.min((this.cssW - edge * 2) / bw, (this.cssH - edge * 2) / bh), fit * 0.85, fit * 2.1);
-      const cx = (minx + maxx) / 2, cy = (miny + maxy) / 2;
-      this._animateTo(ns, this.cssW / 2 - cx * ns, this.cssH / 2 - cy * ns, 420, () => {
-        this._startPulse(cx, cy, Math.max(bw, bh) * 0.42);
-      });
-    }
-
-    _drawPrimitivePreview(ctx, pv, view) {
-      const { sx, sy, s, now } = view;
-      const W = this.cssW, H = this.cssH;
-      const target = pv.target_type;
-      const before = pv.before, after = pv.after;
-      const mm2px = (x, y) => [sx(Number(x) / MIL_TO_MM), sy(Number(y) / MIL_TO_MM)];
-      const drawLabel = (text, cx, cy) => {
-        ctx.save();
-        ctx.font = `600 10.5px ${FONT_MONO}`;
-        const tw = ctx.measureText(text).width + 14;
-        const lx = clamp(cx - tw / 2, 6, W - tw - 6);
-        const ly = clamp(cy, 6, H - 24);
-        ctx.fillStyle = 'rgba(5,24,26,0.94)';
-        ctx.beginPath(); ctx.roundRect(lx, ly, tw, 20, 5); ctx.fill();
-        ctx.strokeStyle = 'rgba(45,212,191,0.85)'; ctx.lineWidth = 1.1;
-        ctx.shadowColor = 'rgba(45,212,191,0.45)'; ctx.shadowBlur = 10; ctx.stroke();
-        ctx.shadowBlur = 0;
-        ctx.fillStyle = '#a7f3e4'; ctx.textBaseline = 'middle';
-        ctx.fillText(text, lx + 7, ly + 10.5);
-        ctx.restore();
-      };
-      ctx.save();
-      ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-      if (target === 'track') {
-        const drawT = (st, stroke, fill, dashed, glow) => {
-          if (!st) return null;
-          const [x1, y1] = mm2px(st.x1_mm, st.y1_mm);
-          const [x2, y2] = mm2px(st.x2_mm, st.y2_mm);
-          if (![x1, y1, x2, y2].every(Number.isFinite)) return null;
-          ctx.save();
-          ctx.strokeStyle = stroke; ctx.fillStyle = fill;
-          ctx.lineWidth = Math.max(2.2, (Number(st.width_mm || 0.25) / MIL_TO_MM) * s + (dashed ? 0 : 1.8));
-          if (dashed) ctx.setLineDash([7, 5]);
-          if (glow) { ctx.shadowColor = 'rgba(45,212,191,0.7)'; ctx.shadowBlur = 12; }
-          ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
-          if (!dashed) {
-            ctx.setLineDash([]); ctx.shadowBlur = 0;
-            for (const [px, py] of [[x1, y1], [x2, y2]]) {
-              ctx.beginPath(); ctx.arc(px, py, 4.2, 0, Math.PI * 2); ctx.fill();
-            }
-          }
-          ctx.restore();
-          return [x1, y1, x2, y2];
-        };
-        drawT(before, 'rgba(255,255,255,0.55)', 'rgba(255,255,255,0.75)', true, false);
-        const pts = drawT(after, 'rgba(45,212,191,0.95)', 'rgba(45,212,191,1)', false, true);
-        const ref = pts || (before ? mm2px(before.x1_mm, before.y1_mm).concat(mm2px(before.x2_mm, before.y2_mm)) : null);
-        if (ref && ref.every(Number.isFinite)) {
-          const text = pv.action === 'add_track' ? '待确认：新增走线' : pv.action === 'delete_track' ? '待确认：删除走线' : '待确认：修改走线';
-          drawLabel(text, (ref[0] + ref[2]) / 2, Math.min(ref[1], ref[3]) - 30);
-        }
-      } else if (target === 'via') {
-        const drawV = (st, stroke, fill, dashed, glow) => {
-          if (!st) return null;
-          const [px, py] = mm2px(st.x_mm, st.y_mm);
-          if (![px, py].every(Number.isFinite)) return null;
-          const r = Math.max((Number(st.diameter_mm || 0.6) / 2 / MIL_TO_MM) * s, 6);
-          const hr = Math.max((Number(st.hole_mm || 0.3) / 2 / MIL_TO_MM) * s, 2.5);
-          ctx.save();
-          if (dashed) ctx.setLineDash([5, 4]);
-          if (glow) { ctx.shadowColor = 'rgba(45,212,191,0.7)'; ctx.shadowBlur = 12; }
-          ctx.beginPath(); ctx.arc(px, py, r, 0, Math.PI * 2);
-          ctx.fillStyle = fill; ctx.fill();
-          ctx.strokeStyle = stroke; ctx.lineWidth = 2; ctx.stroke();
-          ctx.setLineDash([]); ctx.shadowBlur = 0;
-          ctx.beginPath(); ctx.arc(px, py, hr, 0, Math.PI * 2);
-          ctx.fillStyle = 'rgba(5,18,26,0.85)'; ctx.fill();
-          ctx.strokeStyle = stroke; ctx.lineWidth = 1.2; ctx.stroke();
-          ctx.restore();
-          return [px, py];
-        };
-        drawV(before, 'rgba(255,255,255,0.65)', 'rgba(255,255,255,0.08)', true, false);
-        const pt = drawV(after, 'rgba(45,212,191,0.95)', 'rgba(45,212,191,0.32)', false, true);
-        const ref = pt || (before ? mm2px(before.x_mm, before.y_mm) : null);
-        if (ref && ref.every(Number.isFinite)) {
-          const text = pv.action === 'add_via' ? '待确认：新增过孔' : pv.action === 'delete_via' ? '待确认：删除过孔' : '待确认：修改过孔';
-          drawLabel(text, ref[0], ref[1] - 32);
-        }
-      } else if (target === 'pour') {
-        const drawRings = (st, fill, stroke, dashed, glow) => {
-          if (!st || !Array.isArray(st.rings_mm) || !st.rings_mm.length) return null;
-          let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity;
-          ctx.save();
-          ctx.beginPath();
-          for (const ring of st.rings_mm) {
-            const pts = (ring || []).map(([x, y]) => mm2px(x, y)).filter(([x, y]) => Number.isFinite(x) && Number.isFinite(y));
-            if (!pts.length) continue;
-            pts.forEach(([px, py], i) => {
-              if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-              minx = Math.min(minx, px); maxx = Math.max(maxx, px);
-              miny = Math.min(miny, py); maxy = Math.max(maxy, py);
-            });
-            ctx.closePath();
-          }
-          if (!Number.isFinite(minx)) { ctx.restore(); return null; }
-          ctx.fillStyle = fill; ctx.fill('evenodd');
-          ctx.strokeStyle = stroke; ctx.lineWidth = 2;
-          if (dashed) ctx.setLineDash([8, 5]);
-          if (glow) { ctx.shadowColor = 'rgba(45,212,191,0.65)'; ctx.shadowBlur = 12; }
-          ctx.stroke();
-          ctx.restore();
-          return { cx: (minx + maxx) / 2, cy: miny };
-        };
-        drawRings(before, 'rgba(255,255,255,0.06)', 'rgba(255,255,255,0.55)', true, false);
-        const box = drawRings(after, 'rgba(45,212,191,0.14)', 'rgba(45,212,191,0.95)', false, true);
-        const ref = box || (before && before.rings_mm && before.rings_mm[0] && before.rings_mm[0][0] ? (() => {
-          const [px, py] = mm2px(before.rings_mm[0][0][0], before.rings_mm[0][0][1]);
-          return { cx: px, cy: py };
-        })() : null);
-        if (ref) {
-          const text = pv.action === 'add_pour' ? '待确认：新增铺铜' : pv.action === 'delete_pour' ? '待确认：删除铺铜' : '待确认：修改铺铜';
-          drawLabel(text, ref.cx, ref.cy - 30);
-        }
-      }
-      ctx.restore();
-    }
-
-    _startPulse(x, y, rWorld) {
-      this.pulse = { x, y, r: Math.max(50, rWorld * 0.55), t0: performance.now() + 140 };
-      cancelAnimationFrame(this._rafPulse);
-      const loop = () => {
-        if (!this.pulse) return;
-        this.draw();
-        if (this.pulse) this._rafPulse = requestAnimationFrame(loop);
-      };
-      this._rafPulse = requestAnimationFrame(loop);
-    }
-
-    // ---------- 几何 ----------
-    compBBox(comp) {
-      if (comp.body && comp.body.w > 0 && comp.body.h > 0) {
-        return {
-          cx: Number.isFinite(comp.body.cx) ? comp.body.cx : comp.x,
-          cy: Number.isFinite(comp.body.cy) ? comp.body.cy : comp.y,
-          w: comp.body.w,
-          h: comp.body.h,
-        };
-      }
-      const pads = comp.pads || [];
-      if (!pads.length) return { cx: comp.x || 0, cy: comp.y || 0, w: 80, h: 80 };
-      let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity;
-      for (const p of pads) {
-        const r = ((p.rotation || 0) % 180) * Math.PI / 180;
-        const c = Math.abs(Math.cos(r)), sn = Math.abs(Math.sin(r));
-        const hw = (c * (p.w || 10) + sn * (p.h || 10)) / 2;
-        const hh = (sn * (p.w || 10) + c * (p.h || 10)) / 2;
-        minx = Math.min(minx, p.x - hw); maxx = Math.max(maxx, p.x + hw);
-        miny = Math.min(miny, p.y - hh); maxy = Math.max(maxy, p.y + hh);
-      }
-      const w = Math.max(maxx - minx, 30), h = Math.max(maxy - miny, 30);
-      const m = Math.max(8, Math.max(w, h) * 0.07);
-      return { cx: (minx + maxx) / 2, cy: (miny + maxy) / 2, w: w + m * 2, h: h + m * 2 };
-    }
-
-    compHasNet(comp, net) {
-      if (!net) return true;
-      return (comp.pads || []).some((p) => p.net === net);
-    }
-
-    _outlinePath() {
-      const p = new Path2D();
-      const snap = this.snap, { s, ox, oy } = this.view;
-      let any = false;
-      for (const o of snap.outline || []) {
-        if (o.type === 'rect') {
-          const x = ox + o.x * s, y = oy + o.y * s, w = Math.max(o.w * s, 1), h = Math.max(o.h * s, 1);
-          const r = Math.max(0, Math.min((o.r || 0) * s, Math.min(w, h) / 2));
-          if (r > 0.5) p.roundRect(x, y, w, h, r); else p.rect(x, y, w, h);
-          any = true;
-        } else if (o.type === 'poly' && o.points && o.points.length > 2) {
-          p.moveTo(ox + o.points[0][0] * s, oy + o.points[0][1] * s);
-          for (let k = 1; k < o.points.length; k++) p.lineTo(ox + o.points[k][0] * s, oy + o.points[k][1] * s);
-          p.closePath(); any = true;
-        } else if (o.type === 'circle') {
-          const cx = ox + o.cx * s, cy = oy + o.cy * s, r = Math.max(o.r * s, 1);
-          p.moveTo(cx + r, cy); p.arc(cx, cy, r, 0, PI2); any = true;
-        }
-      }
-      if (!any) {
-        const b = snap.bounds || { minX: 0, minY: 0, w: 1000, h: 800 };
-        p.roundRect(ox + b.minX * s, oy + b.minY * s, b.w * s, b.h * s, 8);
-      }
-      return p;
-    }
-
-    // ---------- 铺铜绘制 ----------
-    _pourPath(rings) {
-      const p = new Path2D(), { s, ox, oy } = this.view;
-      for (const ring of rings || []) {
-        if (!Array.isArray(ring) || ring.length < 2) continue;
-        p.moveTo(ox + ring[0][0] * s, oy + ring[0][1] * s);
-        for (let i = 1; i < ring.length; i++) p.lineTo(ox + ring[i][0] * s, oy + ring[i][1] * s);
-        p.closePath();
-      }
-      return p;
-    }
-
-    _drawPours(ctx, snap, hiNet, L) {
-      this._pourLabels = [];
-      const pours = (snap.pours || []).filter((p) => p && Array.isArray(p.fills) && p.fills.some((f) => f && Array.isArray(f.rings) && f.rings.length));
-      if (!pours.length) return;
-      const { s } = this.view;
-      const outline = this._outlinePath();
-      const seqByLayer = new Map();
-      const sorted = pours.slice().sort((a, b) => Number(b.layer || 1) - Number(a.layer || 1));
-      ctx.save();
-      ctx.clip(outline);
-      // 底层先画、顶层后画：顶层铜皮会压住底层，隐藏顶层即可单独看底层
-      const hiddenPours = S.ui.hiddenPours || {};
-      for (const p of sorted) {
-        const layer = Number(p.layer || 1);
-        if (L[String(layer)] === false) continue;
-        const onHi = !hiNet || p.net === hiNet;
-        const baseColor = layer === 1 ? '#ff8f6e' : layer === 2 ? '#7fb0ff' : (this._layerColor(layer) || '#22d3ee');
-        const startBlock = seqByLayer.get(layer) || 0;
-        let visCount = 0, visCursor = startBlock;
-        for (const f0 of (p.fills || [])) {
-          if (!f0 || !Array.isArray(f0.rings) || !f0.rings.length) continue;
-          if (!hiddenPours[`${layer}:${visCursor}`]) visCount += 1;
-          visCursor += 1;
-        }
-        const zoneVisible = visCount > 0;
-        // 铺铜边框（分铜区范围）：虚线；实际填充之外的区域就是未铺铜/避让区
-        if (zoneVisible && Array.isArray(p.zone_rings) && p.zone_rings.length) {
-          const zp = this._pourPath(p.zone_rings);
-          ctx.save();
-          ctx.globalAlpha = onHi ? 0.5 : 0.1;
-          ctx.strokeStyle = baseColor;
-          ctx.lineWidth = 1;
-          ctx.setLineDash([5, 4]);
-          ctx.stroke(zp);
-          ctx.restore();
-        }
-        let keyCursor = startBlock;
-        for (const f of (p.fills || [])) {
-          if (!f || !Array.isArray(f.rings) || !f.rings.length) continue;
-          const blockIdx = keyCursor;
-          keyCursor += 1;
-          seqByLayer.set(layer, keyCursor);
-          if (hiddenPours[`${layer}:${blockIdx}`]) continue;
-          const color = pourColor(layer, blockIdx);
-          const path = this._pourPath(f.rings);
-          // 顶层更实、底层略透：默认俯视时顶层铜区颜色与图例一致，底层仅从顶层避让/未铺处透出；隐藏顶层即可看全底层
-          const fillAlpha = layer === 1 ? 0.8 : layer === 2 ? 0.5 : 0.4;
-          // 实心铜区：使用 nonzero 规则保留内部避让孔洞（孔洞显示为板底深色）
-          ctx.save();
-          ctx.globalAlpha = onHi ? fillAlpha : 0.08;
-          ctx.fillStyle = color;
-          ctx.fill(path, 'nonzero');
-          ctx.restore();
-          // 每块铜的边缘（含孔洞边缘）
-          ctx.save();
-          ctx.globalAlpha = onHi ? 0.95 : 0.22;
-          ctx.strokeStyle = color;
-          ctx.lineWidth = 1.25;
-          ctx.lineJoin = 'round';
-          ctx.stroke(path);
-          ctx.restore();
-          // 铜区标签（等走线/焊盘/丝印画完后再统一叠在最上层）
-          const bnd = f.bounds;
-          const bw = bnd ? (bnd.maxX - bnd.minX) * s : 0;
-          const bh = bnd ? (bnd.maxY - bnd.minY) * s : 0;
-          if (onHi && bw >= 44 && bh >= 16) {
-            const la = f.label_at || (bnd ? { x: (bnd.minX + bnd.maxX) / 2, y: (bnd.minY + bnd.maxY) / 2 } : null);
-            if (la) this._pourLabels.push({
-              x: la.x, y: la.y, layer, idx: blockIdx + 1, color,
-              text: `${pourLayerLabel(layer)}铜区 ${blockIdx + 1}`,
-              net: p.net || '', fillId: f.id || '', area: Number(f.area_mm2 || 0),
-            });
-          }
-        }
-      }
-      ctx.restore();
-    }
-
-    _drawPourLabels(ctx, W, H) {
-      const items = (this._pourLabels || []).slice().sort((a, b) => (a.layer - b.layer) || (a.idx - b.idx));
-      if (!items.length) return;
-      const { s, ox, oy } = this.view;
-      const boxes = [];
-      ctx.save();
-      ctx.textBaseline = 'middle';
-      ctx.font = `600 10px ${FONT_SANS}`;
-      for (const it of items) {
-        const px = ox + it.x * s, py = oy + it.y * s;
-        if (px < -40 || px > W + 40 || py < -30 || py > H + 30) continue;
-        const tw = ctx.measureText(it.text).width + 29;
-        const th = 20;
-        const baseX = px - tw / 2, baseY = py - th / 2;
-        let chosen = null;
-        for (const dy of [0, 25, -25, 50, -50, 75, -75]) {
-          const x = clamp(baseX, 8, Math.max(8, W - tw - 8));
-          const y = clamp(baseY + dy, 8, Math.max(8, H - th - 8));
-          const hit = boxes.some((b) => !(x + tw + 4 < b.x || x > b.x + b.w + 4 || y + th + 3 < b.y || y > b.y + b.h + 3));
-          if (!hit) { chosen = { x, y, w: tw, h: th }; break; }
-        }
-        if (!chosen) chosen = { x: clamp(baseX, 8, Math.max(8, W - tw - 8)), y: clamp(baseY, 8, Math.max(8, H - th - 8)), w: tw, h: th };
-        boxes.push(chosen);
-        ctx.beginPath(); ctx.roundRect(chosen.x, chosen.y, tw, th, 7);
-        ctx.fillStyle = 'rgba(5,12,24,0.86)'; ctx.fill();
-        ctx.strokeStyle = hexToRgba(it.color, 0.8); ctx.lineWidth = 1; ctx.stroke();
-        ctx.beginPath(); ctx.arc(chosen.x + 10, chosen.y + th / 2, 3.5, 0, PI2);
-        ctx.fillStyle = it.color; ctx.fill();
-        ctx.fillStyle = '#eef5ff';
-        ctx.fillText(it.text, chosen.x + 17, chosen.y + th / 2 + 0.5);
-      }
-      ctx.restore();
-    }
-
-    _layerColor(id) {
-      const l = (this.snap?.layers || []).find((x) => x.id === id);
-      if (l && l.color) return l.color;
-      if (id === 1) return '#ff7e5c';
-      if (id === 2) return '#6b9cff';
-      if (id === 12) return '#e7b45c';
-      return '#7dd3fc';
-    }
-
-    _netColor(name) {
-      const n = getNet(name);
-      return netColor(name, n);
-    }
-
-    // ---------- 命中测试 ----------
-    _hitMarker(px, py) {
-      let best = null, bestD = Infinity;
-      for (const mk of this._markers) {
-        const d = Math.hypot(px - mk.x, py - mk.y);
-        const lim = mk.id === S.ui.selectedViolationId ? 18 : 13;
-        if (d <= lim && d < bestD) { bestD = d; best = mk; }
-      }
-      return best;
-    }
-
-    _hitComp(px, py) {
-      const snap = this.snap;
-      if (!snap) return null;
-      const { s, ox, oy } = this.view;
-      let best = null, bestArea = Infinity;
-      for (const c of snap.components || []) {
-        let hit = false;
-        for (const p of c.pads || []) {
-          const cx = ox + p.x * s, cy = oy + p.y * s;
-          const rad = Math.max(p.w || 10, p.h || 10) * s * 0.72 + 5;
-          if (Math.abs(px - cx) > rad || Math.abs(py - cy) > rad) continue;
-          const ang = -(p.rotation || 0) * Math.PI / 180;
-          const dx = px - cx, dy = py - cy;
-          const lx = dx * Math.cos(ang) - dy * Math.sin(ang);
-          const ly = dx * Math.sin(ang) + dy * Math.cos(ang);
-          const hw = Math.max((p.w || 10) * s / 2, 3.2) + 3;
-          const hh = Math.max((p.h || 10) * s / 2, 2.6) + 3;
-          if (Math.abs(lx) <= hw && Math.abs(ly) <= hh) { hit = true; break; }
-        }
-        if (!hit) {
-          const bb = this.compBBox(c);
-          const x1 = ox + (bb.cx - bb.w / 2) * s - 2, y1 = oy + (bb.cy - bb.h / 2) * s - 2;
-          const x2 = ox + (bb.cx + bb.w / 2) * s + 2, y2 = oy + (bb.cy + bb.h / 2) * s + 2;
-          if (px >= x1 && px <= x2 && py >= y1 && py <= y2) hit = true;
-        }
-        if (hit) {
-          const bb = this.compBBox(c);
-          const area = c.kind === 'hole' ? -1 : bb.w * bb.h;
-          if (area < bestArea) { bestArea = area; best = c; }
-        }
-      }
-      return best;
-    }
-
-    // ---------- 事件 ----------
-    _local(e) {
-      const r = this.canvas.getBoundingClientRect();
-      return { x: e.clientX - r.left, y: e.clientY - r.top };
-    }
-
-    _bind() {
-      const cv = this.canvas;
-      cv.addEventListener('pointerdown', (e) => {
-        if (e.button !== 0) return;
-        const pt = this._local(e);
-        this.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, ox: this.view.ox, oy: this.view.oy, moved: false, start: pt };
-        try { cv.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
-        this._cancelAnim();
-      });
-      cv.addEventListener('pointermove', (e) => {
-        const pt = this._local(e);
-        if (this.drag) {
-          const dx = e.clientX - this.drag.x, dy = e.clientY - this.drag.y;
-          if (!this.drag.moved && Math.hypot(dx, dy) > 4) {
-            this.drag.moved = true;
-            cv.classList.add('dragging');
-            this.onHover(null);
-            this.hover = null;
-            this.pulse = null;
-          }
-          if (this.drag.moved) {
-            this.view.ox = this.drag.ox + dx;
-            this.view.oy = this.drag.oy + dy;
-            this._fitted = true;
-            this.draw(); this._updateHud(true);
-          }
-          return;
-        }
-        cancelAnimationFrame(this._rafHover);
-        this._rafHover = requestAnimationFrame(() => {
-          const mk = this.snap ? this._hitMarker(pt.x, pt.y) : null;
-          const comp = mk ? null : this._hitComp(pt.x, pt.y);
-          const prevKind = this.hover ? this.hover.kind : null;
-          const prevComp = this.hover && this.hover.comp ? this.hover.comp.designator : null;
-          const prevMk = this.hover && this.hover.marker ? this.hover.marker.id : null;
-          if (mk) this.hover = { kind: 'marker', marker: mk };
-          else if (comp) this.hover = { kind: 'comp', comp };
-          else this.hover = null;
-          const changed = prevKind !== (this.hover ? this.hover.kind : null)
-            || prevComp !== (this.hover && this.hover.comp ? this.hover.comp.designator : null)
-            || prevMk !== (this.hover && this.hover.marker ? this.hover.marker.id : null);
-          cv.style.cursor = this.hover ? 'pointer' : 'grab';
-          if (changed) this._scheduleDraw();
-          this.onHover(this.hover, pt);
-        });
-      });
-      const endDrag = (e) => {
-        if (!this.drag || e.pointerId !== this.drag.id) return;
-        const drag = this.drag;
-        this.drag = null;
-        cv.classList.remove('dragging');
-        try { cv.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
-        if (!drag.moved && e.type === 'pointerup') {
-          const pt = this._local(e);
-          const mk = this._hitMarker(pt.x, pt.y);
-          if (mk) { this.onViolation(mk.v, mk.index); return; }
-          const comp = this._hitComp(pt.x, pt.y);
-          if (comp) this.onSelect(comp.designator);
-        }
-      };
-      cv.addEventListener('pointerup', endDrag);
-      cv.addEventListener('pointercancel', endDrag);
-      cv.addEventListener('pointerleave', () => {
-        if (this.drag) return;
-        if (this.hover) { this.hover = null; this._scheduleDraw(); }
-        cv.style.cursor = 'grab';
-        this.onHover(null);
-      });
-      cv.addEventListener('dblclick', (e) => {
-        const pt = this._local(e);
-        const comp = this._hitComp(pt.x, pt.y);
-        if (comp) this.flyToComp(comp.designator, { pulse: true });
-      });
-      cv.addEventListener('wheel', (e) => {
-        e.preventDefault();
-        if (!this.snap) return;
-        const pt = this._local(e);
-        const factor = Math.exp(-e.deltaY * 0.0012);
-        this.zoomAt(pt.x, pt.y, factor);
-      }, { passive: false });
-    }
-
-    _scheduleDraw() {
-      if (this._rafDraw) return;
-      this._rafDraw = requestAnimationFrame(() => { this._rafDraw = 0; this.draw(); });
-    }
-
-    _updateHud(panOnly = false) {
-      this.onViewChange({ panOnly });
-    }
-
-    // ---------- 绘制 ----------
-    draw() {
-      if (!this.snap || this.cssW < 10 || this.cssH < 10) return;
-      const ctx = this.ctx, snap = this.snap;
-      const { s, ox, oy } = this.view;
-      const W = this.cssW, H = this.cssH;
-      const now = performance.now();
-      ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-      ctx.clearRect(0, 0, W, H);
-
-      const L = this.layers || {};
-      const state = this.state || {};
-      const hiNet = state.highlighted_net || null;
-      const selDes = state.selected_component || null;
-      const comps = snap.components || [];
-      const selComp = selDes ? comps.find((c) => c.designator === selDes) : null;
-      const hoverComp = this.hover && this.hover.kind === 'comp' ? this.hover.comp : null;
-      const sx = (x) => ox + x * s, sy = (y) => oy + y * s;
-      const b = snap.bounds || { minX: 0, minY: 0, maxX: 1000, maxY: 800, w: 1000, h: 800 };
-      const bx = sx(b.minX), by = sy(b.minY), bw = b.w * s, bh = b.h * s;
-      const viewL = -40, viewR = W + 40, viewT = -40, viewB = H + 40;
-      const inView = (x1, y1, x2, y2) => Math.max(x1, x2) >= viewL && Math.min(x1, x2) <= viewR && Math.max(y1, y2) >= viewT && Math.min(y1, y2) <= viewB;
-
-      // ---------- 1. 板框底色 ----------
-      const path = this._outlinePath();
-      ctx.save();
-      ctx.shadowColor = 'rgba(0,0,0,0.55)'; ctx.shadowBlur = 34; ctx.shadowOffsetY = 14;
-      ctx.fillStyle = '#0a2822';
-      ctx.fill(path);
-      ctx.restore();
-
-      ctx.save();
-      ctx.clip(path);
-      const grad = ctx.createLinearGradient(bx, by, bx + bw, by + bh);
-      grad.addColorStop(0, '#144237'); grad.addColorStop(0.42, '#0d3129'); grad.addColorStop(1, '#08221d');
-      ctx.fillStyle = grad; ctx.fillRect(bx - 2, by - 2, bw + 4, bh + 4);
-      const sheen = ctx.createRadialGradient(bx + bw * 0.16, by + bh * 0.1, 0, bx + bw * 0.16, by + bh * 0.1, bw * 0.82);
-      sheen.addColorStop(0, 'rgba(255,196,120,0.10)'); sheen.addColorStop(1, 'rgba(255,196,120,0)');
-      ctx.fillStyle = sheen; ctx.fillRect(bx, by, bw, bh);
-      const sheen2 = ctx.createRadialGradient(bx + bw * 0.86, by + bh * 0.9, 0, bx + bw * 0.86, by + bh * 0.9, bw * 0.6);
-      sheen2.addColorStop(0, 'rgba(70,220,200,0.07)'); sheen2.addColorStop(1, 'rgba(70,220,200,0)');
-      ctx.fillStyle = sheen2; ctx.fillRect(bx, by, bw, bh);
-
-      // 轻微铜箔网格
-      let gridMm = 2;
-      while ((gridMm / MIL_TO_MM) * s < 15 && gridMm < 128) gridMm *= 2;
-      const gridMil = gridMm / MIL_TO_MM;
-      const step = gridMil * s;
-      if (step >= 12) {
-        ctx.strokeStyle = 'rgba(190,235,220,0.05)'; ctx.lineWidth = 1;
-        ctx.beginPath();
-        const gx0 = ox + Math.ceil((b.minX || 0) / gridMil) * gridMil * s;
-        for (let x = gx0; x <= bx + bw; x += step) { ctx.moveTo(Math.round(x) + 0.5, by); ctx.lineTo(Math.round(x) + 0.5, by + bh); }
-        const gy0 = oy + Math.ceil((b.minY || 0) / gridMil) * gridMil * s;
-        for (let y = gy0; y <= by + bh; y += step) { ctx.moveTo(bx, Math.round(y) + 0.5); ctx.lineTo(bx + bw, Math.round(y) + 0.5); }
-        ctx.stroke();
-      }
-      ctx.restore();
-
-      // 板框描边
-      if (L.outline !== false) {
-        ctx.save();
-        ctx.strokeStyle = '#d9b46a'; ctx.lineWidth = Math.max(1.6, Math.min(3, s * 6));
-        ctx.shadowColor = 'rgba(217,180,106,0.28)'; ctx.shadowBlur = 10;
-        ctx.stroke(path);
-        ctx.restore();
-        ctx.save();
-        ctx.strokeStyle = 'rgba(255,238,196,0.16)'; ctx.lineWidth = 1; ctx.stroke(path);
-        ctx.restore();
-      }
-
-      // ---------- 1.5 铺铜（实际填充 + 避让孔洞 + 分铜区边框） ----------
-      this._drawPours(ctx, snap, hiNet, L);
-
-      // ---------- 2. 走线 ----------
-      const tracks = snap.tracks || [];
-      if (tracks.length) {
-        ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-        const drawTrack = (t, dim, glow) => {
-          const p1x = sx(t.x1), p1y = sy(t.y1), p2x = sx(t.x2), p2y = sy(t.y2);
-          if (!inView(p1x, p1y, p2x, p2y)) return;
-          const baseW = Math.max(1.2, (t.width || 6) * s * 0.94);
-          ctx.globalAlpha = dim ? 0.15 : (hiNet ? 1 : 0.9);
-          ctx.strokeStyle = this._layerColor(t.layer);
-          ctx.lineWidth = baseW;
-          if (glow) { ctx.save(); ctx.shadowColor = this._netColor(t.net); ctx.shadowBlur = 14; }
-          ctx.beginPath(); ctx.moveTo(p1x, p1y); ctx.lineTo(p2x, p2y); ctx.stroke();
-          if (glow) ctx.restore();
-        };
-        for (const t of tracks) {
-          if (t.x1 == null || t.y1 == null || t.x2 == null || t.y2 == null) continue;
-          if (L[String(t.layer)] === false) continue;
-          if (hiNet) { if (t.net !== hiNet) drawTrack(t, true, false); }
-          else drawTrack(t, false, false);
-        }
-        if (hiNet) {
-          for (const t of tracks) {
-            if (t.x1 == null || t.y2 == null) continue;
-            if (L[String(t.layer)] === false || t.net !== hiNet) continue;
-            const p1x = sx(t.x1), p1y = sy(t.y1), p2x = sx(t.x2), p2y = sy(t.y2);
-            if (!inView(p1x, p1y, p2x, p2y)) continue;
-            ctx.globalAlpha = 1;
-            ctx.lineWidth = Math.max(1.9, (t.width || 6) * s);
-            ctx.save();
-            ctx.shadowColor = this._netColor(t.net); ctx.shadowBlur = 14;
-            ctx.strokeStyle = '#ffdf8e';
-            ctx.beginPath(); ctx.moveTo(p1x, p1y); ctx.lineTo(p2x, p2y); ctx.stroke();
-            ctx.restore();
-            ctx.strokeStyle = '#fff4d6';
-            ctx.lineWidth = Math.max(1.0, (t.width || 6) * s * 0.5);
-            ctx.beginPath(); ctx.moveTo(p1x, p1y); ctx.lineTo(p2x, p2y); ctx.stroke();
-          }
-        }
-        ctx.restore();
-      }
-
-      // ---------- 3. 器件体 ----------
-      const compOnHi = hiNet ? comps.map((c) => this.compHasNet(c, hiNet)) : null;
-      for (let i = 0; i < comps.length; i++) {
-        const c = comps[i];
-        if (c.kind === 'hole') continue;
-        const bb = this.compBBox(c);
-        const x = sx(bb.cx - bb.w / 2), y = sy(bb.cy - bb.h / 2), w = bb.w * s, h = bb.h * s;
-        if (x > W + 50 || y > H + 50 || x + w < -50 || y + h < -50) continue;
-        if (w < 2 || h < 2) continue;
-        ctx.save();
-        ctx.globalAlpha = hiNet && !compOnHi[i] ? 0.2 : 1;
-        this._drawBody(ctx, c, x, y, w, h);
-        ctx.restore();
-      }
-
-      // ---------- 4. 焊盘 ----------
-      for (let ci = 0; ci < comps.length; ci++) {
-        const c = comps[ci];
-        for (const p of c.pads || []) {
-          const layer = Number(p.layer || 1);
-          const multi = layer === 12;
-          if (multi) { if (L['1'] === false && L['2'] === false) continue; }
-          else if (L[String(layer)] === false) continue;
-          const px = sx(p.x), py = sy(p.y);
-          const pw = Math.max((p.w || 10) * s, 1.4), ph = Math.max((p.h || 10) * s, 1.4);
-          if (px + pw < -20 || px - pw > W + 20 || py + ph < -20 || py - ph > H + 20) continue;
-          ctx.save();
-          ctx.globalAlpha = hiNet && p.net !== hiNet ? 0.2 : 1;
-          ctx.translate(px, py);
-          ctx.rotate(((p.rotation || 0) * Math.PI) / 180);
-          const isBottom = layer === 2;
-          const color = isBottom ? '#6f9dff' : (layer >= 15 && layer < 20 ? this._layerColor(layer) : '#e8b45c');
-          ctx.fillStyle = color;
-          if (String(p.shape || '').toUpperCase() === 'ELLIPSE') {
-            ctx.beginPath(); ctx.ellipse(0, 0, pw / 2, ph / 2, 0, 0, PI2); ctx.fill();
-          } else {
-            const rr = Math.min(pw, ph) * 0.2;
-            ctx.beginPath(); ctx.roundRect(-pw / 2, -ph / 2, pw, ph, rr); ctx.fill();
-          }
-          ctx.strokeStyle = 'rgba(255,255,255,0.2)'; ctx.lineWidth = 0.8;
-          ctx.stroke();
-          ctx.restore();
-          if (p.hole) {
-            const hr = Math.max((p.hole || 10) * s / 2, 1.25);
-            ctx.save();
-            ctx.globalAlpha = hiNet && p.net !== hiNet ? 0.25 : 1;
-            ctx.beginPath(); ctx.arc(px, py, hr, 0, PI2);
-            ctx.fillStyle = '#061713'; ctx.fill();
-            ctx.strokeStyle = 'rgba(255,236,195,0.32)'; ctx.lineWidth = 1; ctx.stroke();
-            ctx.restore();
-          }
-          if (hiNet && p.net === hiNet) {
-            ctx.save();
-            ctx.translate(px, py); ctx.rotate(((p.rotation || 0) * Math.PI) / 180);
-            ctx.strokeStyle = '#ffe9ad'; ctx.lineWidth = 1.5;
-            ctx.shadowColor = this._netColor(hiNet); ctx.shadowBlur = 10;
-            ctx.beginPath();
-            if (String(p.shape || '').toUpperCase() === 'ELLIPSE') ctx.ellipse(0, 0, pw / 2 + 1.5, ph / 2 + 1.5, 0, 0, PI2);
-            else ctx.roundRect(-pw / 2 - 1.5, -ph / 2 - 1.5, pw + 3, ph + 3, Math.min(pw, ph) * 0.22 + 1);
-            ctx.stroke();
-            ctx.restore();
-          }
-        }
-      }
-
-      // ---------- 5. 过孔 ----------
-      for (const v of snap.vias || []) {
-        const vLayer = Number(v.layer || 1);
-        if (L[String(vLayer)] === false) continue;
-        const px = sx(v.x), py = sy(v.y);
-        if (px < -10 || px > W + 10 || py < -10 || py > H + 10) continue;
-        const r = Math.max((v.diameter || 24) * s / 2, 2.4);
-        const hr = Math.max((v.hole || v.holeDiameter || 12) * s / 2, 1.1);
-        ctx.save();
-        ctx.globalAlpha = hiNet && v.net !== hiNet ? 0.2 : 1;
-        ctx.fillStyle = vLayer === 2 ? '#6f9dff' : '#e8b45c';
-        ctx.beginPath(); ctx.arc(px, py, r, 0, PI2); ctx.fill();
-        ctx.beginPath(); ctx.arc(px, py, hr, 0, PI2);
-        ctx.fillStyle = '#061713'; ctx.fill();
-        ctx.restore();
-        if (hiNet && v.net === hiNet) {
-          ctx.save();
-          ctx.strokeStyle = '#ffe9ad'; ctx.lineWidth = 1.5;
-          ctx.shadowColor = this._netColor(hiNet); ctx.shadowBlur = 10;
-          ctx.beginPath(); ctx.arc(px, py, r + 1.6, 0, PI2); ctx.stroke();
-          ctx.restore();
-        }
-      }
-
-      // ---------- 6. 位号丝印 ----------
-      if (L.silk !== false) {
-        const dense = comps.length > 130;
-        ctx.textBaseline = 'middle';
-        ctx.font = `600 10px ${FONT_MONO}`;
-        for (let i = 0; i < comps.length; i++) {
-          const c = comps[i];
-          if (!c.designator || c.kind === 'hole') continue;
-          const isSel = c === selComp, isHover = c === hoverComp, onHi = !hiNet || compOnHi[i];
-          if (dense && !(isSel || isHover || (hiNet && onHi))) continue;
-          const bb = this.compBBox(c);
-          const x = sx(bb.cx - bb.w / 2), y = sy(bb.cy - bb.h / 2), w = bb.w * s, h = bb.h * s;
-          if (x > W + 30 || y > H + 30 || x + w < -30 || y + h < -30) continue;
-          const label = c.designator;
-          const tw = ctx.measureText(label).width;
-          const pw = tw + 9, ph = 15;
-          const cx = sx(bb.cx);
-          let lx = clamp(cx - pw / 2, 4, W - pw - 4);
-          let ly = y - ph - 3;
-          const minY = Math.max(4, by - 20), maxY = H - ph - 4;
-          if (ly < minY) ly = clamp(y + 2, minY, maxY);
-          ctx.save();
-          ctx.globalAlpha = hiNet && !onHi ? 0.3 : 1;
-          ctx.beginPath(); ctx.roundRect(lx, ly, pw, ph, 4.5);
-          ctx.fillStyle = isSel ? 'rgba(48,28,8,0.94)' : 'rgba(6,12,22,0.82)';
-          ctx.fill();
-          ctx.strokeStyle = isSel || isHover ? 'rgba(255,176,88,0.85)' : 'rgba(226,188,106,0.26)';
-          ctx.lineWidth = isSel ? 1.3 : 1;
-          ctx.stroke();
-          ctx.fillStyle = isSel ? '#ffe2ba' : '#f0e6cf';
-          ctx.fillText(label, lx + 4.5, ly + ph / 2 + 0.5);
-          ctx.restore();
-        }
-      }
-
-      // ---------- 6.5 铺铜铜区标签 ----------
-      this._drawPourLabels(ctx, W, H);
-
-      // ---------- 7. 悬停 / 选中 ----------
-      if (hoverComp && hoverComp !== selComp) {
-        const bb = this.compBBox(hoverComp);
-        const x = sx(bb.cx - bb.w / 2) - 4, y = sy(bb.cy - bb.h / 2) - 4, w = bb.w * s + 8, h = bb.h * s + 8;
-        ctx.save();
-        ctx.strokeStyle = 'rgba(255,176,88,0.68)'; ctx.lineWidth = 1.4;
-        ctx.beginPath(); ctx.roundRect(x, y, w, h, 6); ctx.stroke();
-        ctx.restore();
-      }
-      if (selComp) {
-        const bb = this.compBBox(selComp);
-        const x = sx(bb.cx - bb.w / 2) - 5, y = sy(bb.cy - bb.h / 2) - 5, w = bb.w * s + 10, h = bb.h * s + 10;
-        ctx.save();
-        ctx.strokeStyle = 'rgba(255,176,88,0.95)'; ctx.lineWidth = 1.5;
-        ctx.shadowColor = 'rgba(255,159,67,0.55)'; ctx.shadowBlur = 14;
-        ctx.beginPath(); ctx.roundRect(x, y, w, h, 6); ctx.stroke();
-        ctx.restore();
-        // 四角标记
-        const cl = Math.min(12, w * 0.3, h * 0.3);
-        ctx.save();
-        ctx.strokeStyle = '#ffd49a'; ctx.lineWidth = 2.4; ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(x, y + cl); ctx.lineTo(x, y); ctx.lineTo(x + cl, y);
-        ctx.moveTo(x + w - cl, y); ctx.lineTo(x + w, y); ctx.lineTo(x + w, y + cl);
-        ctx.moveTo(x + w, y + h - cl); ctx.lineTo(x + w, y + h); ctx.lineTo(x + w - cl, y + h);
-        ctx.moveTo(x + cl, y + h); ctx.lineTo(x, y + h); ctx.lineTo(x, y + h - cl);
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      // ---------- 7.5 待确认变更预览（before → after） ----------
-      const pvId = state.preview_change_id;
-      const pv = pvId ? (S.ui.changes?.byId || {})[pvId] : null;
-      if (pv && pv.status === 'pending' && pv.before && pv.after) {
-        const bMil = { x: Number(pv.before.x_mm) / MIL_TO_MM, y: Number(pv.before.y_mm) / MIL_TO_MM };
-        const aMil = { x: Number(pv.after.x_mm) / MIL_TO_MM, y: Number(pv.after.y_mm) / MIL_TO_MM };
-        const p0x = sx(bMil.x), p0y = sy(bMil.y), p1x = sx(aMil.x), p1y = sy(aMil.y);
-        const srcComp = comps.find((c) => c.designator === pv.designator) || selComp;
-        const bb = srcComp ? this.compBBox(srcComp) : { w: 46 / s, h: 28 / s, cx: bMil.x, cy: bMil.y };
-        const gw = Math.max(bb.w * s, 22), gh = Math.max(bb.h * s, 16);
-        const dash = (now / 55) % 18;
-        if (pv.action === 'move') {
-          ctx.save();
-          // 起点 ghost
-          ctx.setLineDash([4, 4]);
-          ctx.strokeStyle = 'rgba(255,255,255,0.30)'; ctx.lineWidth = 1;
-          ctx.beginPath(); ctx.roundRect(p0x - gw / 2, p0y - gh / 2, gw, gh, 5); ctx.stroke();
-          // 目标 ghost
-          const grd = ctx.createLinearGradient(p1x - gw / 2, p1y - gh / 2, p1x + gw / 2, p1y + gh / 2);
-          grd.addColorStop(0, 'rgba(45,212,191,0.22)'); grd.addColorStop(1, 'rgba(45,212,191,0.06)');
-          ctx.setLineDash([]);
-          ctx.fillStyle = grd;
-          ctx.beginPath(); ctx.roundRect(p1x - gw / 2, p1y - gh / 2, gw, gh, 5); ctx.fill();
-          ctx.strokeStyle = 'rgba(45,212,191,0.95)'; ctx.lineWidth = 1.6;
-          ctx.shadowColor = 'rgba(45,212,191,0.6)'; ctx.shadowBlur = 12;
-          ctx.stroke();
-          ctx.shadowBlur = 0;
-          // 流动虚线箭头
-          const dx = p1x - p0x, dy = p1y - p0y, len = Math.hypot(dx, dy);
-          const pad = Math.min(gw, gh) * 0.42 + 4;
-          if (len > pad * 2 + 8) {
-            const ux = dx / len, uy = dy / len;
-            const sx0 = p0x + ux * pad, sy0 = p0y + uy * pad;
-            const ex = p1x - ux * pad, ey = p1y - uy * pad;
-            ctx.strokeStyle = 'rgba(45,212,191,0.95)'; ctx.lineWidth = 2.2; ctx.lineCap = 'round';
-            ctx.setLineDash([7, 5]); ctx.lineDashOffset = -dash;
-            ctx.beginPath(); ctx.moveTo(sx0, sy0); ctx.lineTo(ex, ey); ctx.stroke();
-            ctx.setLineDash([]);
-            if (Math.hypot(ex - sx0, ey - sy0) > 10) {
-              ctx.beginPath();
-              ctx.moveTo(ex + ux * 8, ey + uy * 8);
-              ctx.lineTo(ex - uy * 5, ey + ux * 5);
-              ctx.lineTo(ex + uy * 5, ey - ux * 5);
-              ctx.closePath(); ctx.fillStyle = 'rgba(45,212,191,0.95)'; ctx.fill();
-            }
-          }
-          // 标签
-          const label = `待确认：(${Number(pv.after.x_mm).toFixed(2)}, ${Number(pv.after.y_mm).toFixed(2)}) mm`;
-          ctx.font = `600 10.5px ${FONT_MONO}`;
-          const tw = ctx.measureText(label).width + 14;
-          const lx = clamp(p1x - tw / 2, 6, W - tw - 6);
-          const ly = clamp(p1y + Math.max(gh, 20) / 2 + 8, 6, H - 24);
-          ctx.fillStyle = 'rgba(5,24,26,0.92)';
-          ctx.beginPath(); ctx.roundRect(lx, ly, tw, 19, 5); ctx.fill();
-          ctx.strokeStyle = 'rgba(45,212,191,0.7)'; ctx.lineWidth = 1; ctx.stroke();
-          ctx.fillStyle = '#a7f3e4'; ctx.textBaseline = 'middle';
-          ctx.fillText(label, lx + 7, ly + 10);
-          ctx.restore();
-        } else {
-          const label = pv.action === 'set_value'
-            ? `待确认：${pv.designator} → ${pv.after.value}`
-            : `待确认位号：${pv.designator} → ${pv.after.designator}`;
-          ctx.save();
-          ctx.font = `600 10.5px ${FONT_MONO}`;
-          const tw = ctx.measureText(label).width + 14;
-          const lx = clamp(sx(bb.cx) - tw / 2, 6, W - tw - 6);
-          const ly = clamp(sy(bb.cy - bb.h / 2) - 30, 6, H - 24);
-          ctx.fillStyle = 'rgba(5,24,26,0.94)';
-          ctx.beginPath(); ctx.roundRect(lx, ly, tw, 20, 5); ctx.fill();
-          ctx.strokeStyle = 'rgba(45,212,191,0.85)'; ctx.lineWidth = 1.1;
-          ctx.shadowColor = 'rgba(45,212,191,0.45)'; ctx.shadowBlur = 10; ctx.stroke();
-          ctx.shadowBlur = 0;
-          ctx.fillStyle = '#a7f3e4'; ctx.textBaseline = 'middle';
-          ctx.fillText(label, lx + 7, ly + 10.5);
-          ctx.restore();
-        }
-      }
-
-      if (pv && pv.status === 'pending' && pv.target_type) {
-        this._drawPrimitivePreview(ctx, pv, { sx, sy, s, now });
-      }
-
-      // ---------- 8. DRC 标记 ----------
-      const markers = [];
-      if (L.drc !== false) {
-        const viols = (snap.drc && snap.drc.violations) || [];
-        for (let i = 0; i < viols.length; i++) {
-          const v = viols[i];
-          if (v.x == null || v.y == null || !isFinite(v.x) || !isFinite(v.y)) continue;
-          const px = sx(v.x), py = sy(v.y);
-          if (px < -30 || px > W + 30 || py < -30 || py > H + 30) continue;
-          const id = v.id || `drc-${i}`;
-          const isWarn = v.severity === 'warning';
-          const isSel = S.ui.selectedViolationId === id;
-          const col = isWarn ? '#f7b955' : '#ff5f6e';
-          const cx = px + (isSel ? 29 : 22), cy = py + (isSel ? -22 : -20);
-          markers.push({ x: cx, y: cy, v, id, index: i });
-          ctx.save();
-          if (isSel) {
-            ctx.beginPath(); ctx.arc(cx, cy, 17, 0, PI2);
-            ctx.strokeStyle = isWarn ? 'rgba(247,185,85,0.9)' : 'rgba(255,95,110,0.95)';
-            ctx.lineWidth = 2; ctx.shadowColor = col; ctx.shadowBlur = 14; ctx.stroke();
-          }
-          ctx.beginPath(); ctx.arc(cx, cy, isSel ? 10.5 : 8.5, 0, PI2);
-          ctx.fillStyle = col; ctx.shadowColor = col; ctx.shadowBlur = isSel ? 16 : 8; ctx.fill();
-          ctx.shadowBlur = 0;
-          ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = 1.3; ctx.stroke();
-          // 外圈淡光环
-          ctx.beginPath(); ctx.arc(cx, cy, isSel ? 22 : 14, 0, PI2);
-          ctx.strokeStyle = isWarn ? 'rgba(247,185,85,0.28)' : 'rgba(255,95,110,0.26)';
-          ctx.lineWidth = 1; ctx.stroke();
-          ctx.fillStyle = '#160609'; ctx.font = `800 ${isSel ? 12 : 11}px ${FONT_MONO}`;
-          ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-          ctx.fillText('!', cx, cy + 0.5);
-          ctx.textAlign = 'left';
-          ctx.restore();
-        }
-      }
-      this._markers = markers;
-
-      // ---------- 9. 聚焦脉冲 ----------
-      if (this.pulse) {
-        const p = this.pulse;
-        const px = sx(p.x), py = sy(p.y);
-        if (now < p.t0) {
-          ctx.save();
-          ctx.beginPath(); ctx.arc(px, py, Math.max(16, p.r * s), 0, PI2);
-          ctx.strokeStyle = 'rgba(255,186,100,0.55)'; ctx.lineWidth = 2; ctx.stroke();
-          ctx.restore();
-        } else {
-          const t = (now - p.t0) / 1050;
-          if (t >= 1) { this.pulse = null; }
-          else {
-            for (let k = 0; k < 2; k++) {
-              const tt = t - k * 0.22;
-              if (tt < 0 || tt > 1) continue;
-              const rr = Math.max(16, p.r * s) * (1 + tt * 1.35);
-              ctx.save();
-              ctx.beginPath(); ctx.arc(px, py, rr, 0, PI2);
-              ctx.strokeStyle = `rgba(255,183,95,${(1 - tt) * 0.85})`;
-              ctx.lineWidth = 2.6 * (1 - tt * 0.5);
-              ctx.shadowColor = 'rgba(255,159,67,0.8)'; ctx.shadowBlur = 12;
-              ctx.stroke();
-              ctx.restore();
-            }
-          }
-        }
-      }
-    }
-
-    _drawBody(ctx, c, x, y, w, h) {
-      const kind = c.kind || 'chip';
-      const r = Math.min(Math.min(w, h) * 0.22, 7);
-      const rr = clamp(r, 1.5, 8);
-      const base = (fill, stroke, lw = 1.1) => {
-        ctx.beginPath(); ctx.roundRect(x, y, w, h, rr);
-        ctx.fillStyle = fill; ctx.fill();
-        ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke();
-      };
-      if (kind === 'connector') {
-        // 连接器 / 接线端子：外壳只画琥珀色轮廓 + 极淡底色，保持下层铜皮 / 避让间隙可见
-        // （例如 P1 端子下方同时压着 GND 铺铜和 +3.3V 铜皮，不能再用不透明底色遮住铜区）
-        ctx.save();
-        ctx.beginPath(); ctx.roundRect(x, y, w, h, rr);
-        ctx.fillStyle = 'rgba(8,20,34,0.12)'; ctx.fill();
-        ctx.strokeStyle = 'rgba(255,204,102,0.92)'; ctx.lineWidth = 1.5; ctx.stroke();
-        ctx.restore();
-        const inset = clamp(Math.min(w, h) * 0.11, 2.5, 10);
-        ctx.strokeStyle = 'rgba(255,205,115,0.38)'; ctx.lineWidth = 1;
-        ctx.beginPath(); ctx.roundRect(x + inset, y + inset, Math.max(w - inset * 2, 1), Math.max(h - inset * 2, 1), Math.max(rr - 2, 1)); ctx.stroke();
-        if (Math.min(w, h) >= 16) {
-          const vertical = h >= w;
-          const bar = Math.max(3.5, (vertical ? w : h) * 0.1);
-          ctx.fillStyle = 'rgba(255,186,92,0.2)';
-          if (vertical) ctx.fillRect(x + inset * 0.62, y + inset, bar, Math.max(h - inset * 2, 1));
-          else ctx.fillRect(x + inset, y + inset * 0.62, Math.max(w - inset * 2, 1), bar);
-          ctx.strokeStyle = 'rgba(255,195,105,0.55)'; ctx.lineWidth = 1;
-          ctx.beginPath();
-          for (let k = 1; k < 4; k++) {
-            if (vertical) {
-              const yy = y + inset + (h - inset * 2) * k / 4;
-              ctx.moveTo(x + inset * 0.62, yy); ctx.lineTo(x + inset * 0.62 + bar, yy);
-            } else {
-              const xx = x + inset + (w - inset * 2) * k / 4;
-              ctx.moveTo(xx, y + inset * 0.62); ctx.lineTo(xx, y + inset * 0.62 + bar);
-            }
-          }
-          ctx.stroke();
-        }
-      } else if (kind === 'inductor') {
-        base('#0f1b30', 'rgba(160,184,214,0.34)');
-        ctx.save();
-        ctx.setLineDash([3, 3]);
-        ctx.strokeStyle = 'rgba(150,185,230,0.32)'; ctx.lineWidth = 1.2;
-        ctx.beginPath(); ctx.arc(x + w / 2, y + h / 2, Math.min(w, h) * 0.27, 0, PI2); ctx.stroke();
-        ctx.restore();
-      } else if (kind === 'crystal') {
-        base('#0f1c31', 'rgba(160,184,214,0.34)');
-        ctx.beginPath(); ctx.roundRect(x + w * 0.28, y + h * 0.28, w * 0.44, h * 0.44, 2);
-        ctx.strokeStyle = 'rgba(160,195,240,0.3)'; ctx.lineWidth = 1; ctx.stroke();
-      } else if (kind === 'switch') {
-        base('#15243c', 'rgba(120,150,192,0.55)');
-        ctx.beginPath(); ctx.arc(x + w / 2, y + h / 2, Math.min(w, h) * 0.26, 0, PI2);
-        ctx.fillStyle = 'rgba(255,159,67,0.22)'; ctx.fill();
-        ctx.strokeStyle = 'rgba(255,176,88,0.6)'; ctx.lineWidth = 1.2; ctx.stroke();
-      } else if (kind === 'led') {
-        base('#151f33', 'rgba(150,172,205,0.38)');
-        ctx.beginPath(); ctx.arc(x + w / 2, y + h / 2, Math.min(w, h) * 0.22, 0, PI2);
-        ctx.fillStyle = 'rgba(255,110,95,0.55)'; ctx.fill();
-      } else if (kind === 'ic' || kind === 'qfp' || kind === 'qfn' || kind === 'ic_so' || kind === 'ic_qfn' || kind === 'ic_qfp') {
-        base('#0b1424', 'rgba(168,190,222,0.34)', 1.2);
-        ctx.beginPath(); ctx.roundRect(x + 3, y + 3, Math.max(w - 6, 1), Math.max(h - 6, 1), Math.max(rr - 2, 1));
-        ctx.fillStyle = 'rgba(255,255,255,0.028)'; ctx.fill();
-        ctx.beginPath(); ctx.arc(x + Math.min(w * 0.16, 11), y + h - Math.min(h * 0.16, 11), 2, 0, PI2);
-        ctx.fillStyle = 'rgba(255,190,122,0.6)'; ctx.fill();
-      } else {
-        base('#0c1829', 'rgba(158,180,212,0.3)');
-        ctx.beginPath(); ctx.roundRect(x + 2, y + Math.max(h * 0.56, 2), Math.max(w - 4, 1), Math.max(h * 0.34, 1), Math.max(rr - 2, 1));
-        ctx.fillStyle = 'rgba(255,255,255,0.022)'; ctx.fill();
-      }
-    }
-  }
-
-  // ========================================================================
   // 提示词常量
   // ========================================================================
   const PROMPTS = {
@@ -1534,27 +359,16 @@
     const snap = getSnap();
     const f = state.focus;
     if (f && f.ts) {
-      const isNew = f.ts > prevFocusTs + 0.0005 || prevFocusTs === 0;
       S.board.focusAppliedTs = Math.max(prevFocusTs, f.ts);
-      if (!opts.noFly && !opts.local && isNew && S.viewer) {
-        const pvNew = state.preview_change_id ? (S.ui.changes?.byId || {})[state.preview_change_id] : null;
-        if (f.type === 'component' && pvNew && pvNew.status === 'pending' && pvNew.action === 'move' && S.viewer.flyToPreview) {
-          S.viewer.flyToPreview(pvNew);
-        } else if (f.type === 'component' && getComp(f.designator)) S.viewer.flyToComp(f.designator);
-        else if (f.type === 'primitive' && pvNew && pvNew.status === 'pending' && S.viewer.flyToPrimitivePreview) S.viewer.flyToPrimitivePreview(pvNew);
-        else if (f.type === 'net') S.viewer._startPulse((snap?.bounds?.w || 1000) / 2, (snap?.bounds?.h || 800) / 2, 600);
-      }
     } else if (!f) {
       S.board.focusAppliedTs = 0;
     }
-    if (S.viewer) S.viewer.state = S.board.state;
     updateTopbar();
     if (snap) {
       renderBoardSide();
+      renderObserveStage();
       renderAiChrome();
-      updateCanvasChrome();
     }
-    if (S.viewer) S.viewer._scheduleDraw && S.viewer._scheduleDraw();
     onProjectMaybeChanged();
   }
 
@@ -1564,17 +378,11 @@
     ensureNetColors(snap);
     S.board.focusAppliedTs = getState().focus?.ts || 0;
     S.ui.selectedViolationId = null;
-    S.ui.hiddenPours = {};
-    if (S.viewer) {
-      S.viewer.state = S.board.state;
-      S.viewer.setSnapshot(snap, { fit });
-    }
     renderAllViews();
     renderBoardSide();
+    renderObserveStage();
     renderAiChrome();
-    updateCanvasChrome();
     updateTopbar();
-    maybeRefreshDocsForBoard();
     onProjectMaybeChanged();
   }
 
@@ -1585,26 +393,12 @@
     S.board.state = { ...S.board.state, ...(payload.state || {}) };
     S.board.focusAppliedTs = payload.state?.focus?.ts || 0;
     S.ui.selectedViolationId = null;
-    if (S.viewer) {
-      S.viewer.state = S.board.state;
-      S.viewer.setSnapshot(S.board.snapshot, { fit });
-    }
     renderAllViews();
     renderBoardSide();
+    renderObserveStage();
     renderAiChrome();
-    updateCanvasChrome();
     updateTopbar();
-    maybeRefreshDocsForBoard();
     onProjectMaybeChanged();
-  }
-
-  function maybeRefreshDocsForBoard() {
-    const snap = getSnap() || {};
-    const key = [snap.source || '', snap.project_path || '', snap.project_uuid || '', snap.pcb_uuid || ''].join('|');
-    if (S.ui.boardDocKey === key) return;
-    S.ui.boardDocKey = key;
-    renderDocSelectors();
-    refreshProjectDocs().catch(() => {});
   }
 
   async function refreshBoardFromServer({ fit = false } = {}) {
@@ -1969,30 +763,6 @@
     return nets.map((n, i) => ({ n, i })).sort((a, b) => rank(a.n) - rank(b.n) || a.i - b.i).map((x) => x.n);
   }
 
-  function sideLayerRows(snap) {
-    const rows = [];
-    const layers = snap.layers || [];
-    const tracks = snap.tracks || [];
-    const comps = snap.components || [];
-    let copper = layers.filter((l) => l.type === 'copper').sort((a, b) => a.id - b.id);
-    if (!copper.length) copper = [{ id: 1, label: '顶层', color: '#ff7e5c' }, { id: 2, label: '底层', color: '#6b9cff' }];
-    const colors = ['#ff7e5c', '#6b9cff', '#c084fc', '#2dd4bf', '#f472b6', '#a3e635'];
-    copper.forEach((l, i) => {
-      const key = String(l.id);
-      if (S.ui.layers[key] === undefined) S.ui.layers[key] = true;
-      rows.push({ key, label: l.label || (Number(l.id) === 1 ? '顶层' : Number(l.id) === 2 ? '底层' : `内层 ${l.id}`), color: l.color || colors[i % colors.length], count: tracks.filter((t) => Number(t.layer) === Number(l.id)).length, unit: '段' });
-    });
-    rows.push({ sep: true });
-    if (S.ui.layers.silk === undefined) S.ui.layers.silk = true;
-    const silkLayer = layers.find((l) => l.type === 'silk');
-    rows.push({ key: 'silk', label: silkLayer?.label || '顶层丝印', color: '#e8e2d2', count: comps.filter((c) => c.kind !== 'hole').length, unit: '位号' });
-    if (S.ui.layers.outline === undefined) S.ui.layers.outline = true;
-    rows.push({ key: 'outline', label: '板框', color: '#ffd166', count: (snap.outline || []).length, unit: '段' });
-    if (S.ui.layers.drc === undefined) S.ui.layers.drc = true;
-    rows.push({ key: 'drc', label: 'DRC 标记', color: '#ff5f6e', count: Number(snap.drc?.total ?? (snap.drc?.violations || []).length ?? 0), unit: '项', round: true });
-    return rows;
-  }
-
   function renderNetList() {
     const box = $('#netList');
     if (!box) return;
@@ -2169,495 +939,6 @@
     box.innerHTML = skillConstraintHtml();
   }
 
-  // ========================================================================
-  // 原理图只读查看器（左侧对照）
-  // ========================================================================
-  class SchematicViewer {
-    constructor(canvas, wrap) {
-      this.canvas = canvas;
-      this.wrap = wrap;
-      this.ctx = canvas ? canvas.getContext('2d') : null;
-      this.data = null;
-      this.cssW = 0; this.cssH = 0; this.dpr = 1;
-      this.view = { s: 1, ox: 0, oy: 0, fit: 1 };
-      this._fitted = false;
-      this.drag = null;
-      if (canvas) {
-        this._bind();
-        try {
-          this.ro = new ResizeObserver(() => this.resize());
-          this.ro.observe(wrap);
-        } catch (e) { /* ignore */ }
-      }
-    }
-
-    setPage(payload, { fit = true } = {}) {
-      this.data = payload && payload.page ? payload : null;
-      if (fit) this._fitted = false;
-      if (this.cssW > 0) {
-        if (!this._fitted) this.fit(); else this.draw();
-      }
-      this._updateChrome();
-    }
-
-    resize() {
-      if (!this.canvas || !this.wrap) return;
-      const cw = this.wrap.clientWidth, ch = this.wrap.clientHeight;
-      if (cw < 10 || ch < 10) return;
-      if (cw === this.cssW && ch === this.cssH) return;
-      const oldW = this.cssW, oldH = this.cssH;
-      this.cssW = cw; this.cssH = ch;
-      this.dpr = Math.min(window.devicePixelRatio || 1, 2);
-      this.canvas.width = Math.round(cw * this.dpr);
-      this.canvas.height = Math.round(ch * this.dpr);
-      if (!this._fitted) { if (this.data) this.fit(); }
-      else {
-        this.view.ox += (cw - oldW) / 2;
-        this.view.oy += (ch - oldH) / 2;
-        this.draw(); this._updateChrome();
-      }
-    }
-
-    onShow(refit = false) {
-      this.resize();
-      if ((refit || !this._fitted) && this.data) this.fit();
-      else { this.draw(); this._updateChrome(); }
-    }
-
-    _bounds() {
-      const p = this.data?.page;
-      const b = p?.bounds;
-      if (Array.isArray(b) && b.length === 4) {
-        return { minX: Number(b[0]) || 0, minY: Number(b[1]) || 0, maxX: Number(b[2]) || 100, maxY: Number(b[3]) || 100 };
-      }
-      return { minX: 0, minY: 0, maxX: 100, maxY: 100 };
-    }
-
-    fit() {
-      if (!this.data || !this.canvas || this.cssW < 10 || this.cssH < 10) return;
-      const b = this._bounds();
-      const bw = Math.max(b.maxX - b.minX, 1), bh = Math.max(b.maxY - b.minY, 1);
-      const pad = Math.min(40, Math.max(14, Math.min(this.cssW, this.cssH) * 0.07));
-      const s = Math.max(0.0005, Math.min((this.cssW - pad * 2) / bw, (this.cssH - pad * 2) / bh));
-      const ox = (this.cssW - bw * s) / 2 - b.minX * s;
-      const oy = (this.cssH - bh * s) / 2 - b.minY * s;
-      this.view.fit = s; this.view.s = s; this.view.ox = ox; this.view.oy = oy;
-      this._fitted = true;
-      this.draw(); this._updateChrome();
-    }
-
-    zoomBy(factor, cx = null, cy = null) {
-      if (!this.data || this.cssW < 10) return;
-      const mx = cx == null ? this.cssW / 2 : cx;
-      const my = cy == null ? this.cssH / 2 : cy;
-      const old = this.view.s;
-      const ns = clamp(old * factor, Math.max(0.02, this.view.fit * 0.15), this.view.fit * 40);
-      if (Math.abs(ns - old) < 1e-9) return;
-      const wx = (mx - this.view.ox) / old, wy = (my - this.view.oy) / old;
-      this.view.s = ns;
-      this.view.ox = mx - wx * ns;
-      this.view.oy = my - wy * ns;
-      this.draw(); this._updateChrome();
-    }
-
-    _screen(x, y) {
-      return [Number(x || 0) * this.view.s + this.view.ox, Number(y || 0) * this.view.s + this.view.oy];
-    }
-
-    draw() {
-      const ctx = this.ctx;
-      if (!ctx || !this.canvas) return;
-      const W = this.cssW, H = this.cssH;
-      if (W < 4 || H < 4) return;
-      ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-      ctx.clearRect(0, 0, W, H);
-      if (!this.data || !this.data.available) return;
-      const p = this.data.page || {};
-      const s = this.view.s;
-      const P = (x, y) => this._screen(x, y);
-
-      // 图页边框
-      const fr = p.frame;
-      if (fr && fr.x1 != null && !fr.rendered) {
-        const a = P(fr.x1, fr.y1), b = P(fr.x2, fr.y2);
-        ctx.save();
-        ctx.strokeStyle = 'rgba(120, 145, 180, 0.22)';
-        ctx.lineWidth = 1;
-        ctx.setLineDash([5, 5]);
-        ctx.strokeRect(a[0], a[1], b[0] - a[0], b[1] - a[1]);
-        ctx.restore();
-      }
-
-      // 图元形状（元件符号）
-      for (const sh of (p.shapes || [])) {
-        ctx.save();
-        ctx.strokeStyle = sh.stroke || '#9fb0c7';
-        ctx.fillStyle = sh.fill || 'transparent';
-        ctx.lineWidth = Math.max(1, Math.min(2.4, Number(sh.width || 1.3) * Math.max(0.8, Math.min(1.6, s * 0.55))));
-        ctx.lineJoin = 'round'; ctx.lineCap = 'round';
-        if (sh.type === 'rect') {
-          const a = P(sh.x1, sh.y1), b = P(sh.x2, sh.y2);
-          const rx = Math.min(2, Math.abs(b[0] - a[0]) / 2), ry = Math.min(2, Math.abs(b[1] - a[1]) / 2);
-          if (sh.fill && sh.fill !== 'transparent') {
-            ctx.fillStyle = sh.fill; ctx.beginPath(); ctx.roundRect(a[0], a[1], b[0] - a[0], b[1] - a[1], Math.min(rx, ry)); ctx.fill();
-          }
-          ctx.strokeRect(a[0], a[1], b[0] - a[0], b[1] - a[1]);
-        } else if (sh.type === 'poly') {
-          const pts = (sh.points || []).map((q) => P(q[0], q[1]));
-          if (pts.length < 2) { ctx.restore(); continue; }
-          ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
-          for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
-          if (sh.closed) ctx.closePath();
-          if (sh.fill && sh.fill !== 'transparent') { ctx.fillStyle = sh.fill; ctx.fill(); }
-          ctx.stroke();
-        } else if (sh.type === 'circle') {
-          const c = P(sh.cx, sh.cy); const r = Math.max(1, Number(sh.r || 1) * s);
-          ctx.beginPath(); ctx.arc(c[0], c[1], r, 0, PI2);
-          if (sh.fill && sh.fill !== 'transparent') { ctx.fillStyle = sh.fill; ctx.fill(); }
-          ctx.stroke();
-        }
-        ctx.restore();
-      }
-
-      // 导线
-      ctx.save();
-      ctx.strokeStyle = '#73c6f0';
-      ctx.lineWidth = Math.max(1.1, Math.min(2.2, s * 0.55 + 0.7));
-      ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-      ctx.beginPath();
-      for (const w of (p.wires || [])) {
-        if (!Array.isArray(w) || w.length < 4) continue;
-        const a = P(w[0], w[1]), b = P(w[2], w[3]);
-        ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
-      }
-      ctx.stroke();
-      ctx.restore();
-
-      // 引脚
-      ctx.save();
-      for (const pin of (p.pins || [])) {
-        const a = P(pin.x, pin.y), b = P(pin.x2, pin.y2);
-        ctx.strokeStyle = '#d8a56d';
-        ctx.lineWidth = Math.max(1.1, Math.min(2.2, s * 0.5 + 0.7));
-        ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
-        ctx.fillStyle = '#f0b77d';
-        ctx.beginPath(); ctx.arc(a[0], a[1], 2.0, 0, PI2); ctx.fill();
-      }
-      ctx.restore();
-
-      // 文字（按优先级绘制；缩得很小时隐藏次要属性，放大后自动出现，避免小分屏里互相重叠）
-      const kindRank = { ref: 0, net: 1, text: 2, pin: 3, value: 4, attr: 5, frame: 6 };
-      const items = (p.texts || []).slice().sort((a, b) => (kindRank[a.kind] ?? 4) - (kindRank[b.kind] ?? 4));
-      const placedBoxes = [];
-      const drawText = (t) => {
-        const rawTxt = String(t.text || '').trim();
-        if (!rawTxt) return;
-        const kind = String(t.kind || 'text');
-        if (kind === 'frame' && s < 0.34) return;
-        if (kind === 'attr' && s < 0.43) return;
-        if (kind === 'pin' && s < 0.4) return;
-        if (kind === 'value' && s < 0.3) return;
-        if ((kind === 'ref' || kind === 'net') && s < 0.18) return;
-        const at = P(t.x, t.y);
-        if (at[0] < -240 || at[0] > W + 240 || at[1] < -80 || at[1] > H + 80) return;
-        const size = Math.max(5.4, Math.min(24, Number(t.size || 8) * s * 1.05));
-        const align = String(t.align || 'CENTER_MIDDLE');
-        const hAlign = align.startsWith('LEFT') ? 'left' : (align.startsWith('RIGHT') ? 'right' : 'center');
-        const vAlign = align.endsWith('TOP') ? 'top' : (align.endsWith('BOTTOM') ? 'alphabetic' : 'middle');
-        const lines = rawTxt.split(/\r?\n/);
-        const lineH = size * 1.18;
-        ctx.save();
-        ctx.font = `${kind === 'ref' ? '600 ' : ''}${size.toFixed(1)}px ${FONT_SANS}`;
-        ctx.fillStyle = t.color || (kind === 'net' ? '#7dd3fc' : '#dbe6f7');
-        ctx.textAlign = hAlign;
-        ctx.textBaseline = vAlign;
-        const rot = Number(t.rotation || 0) * Math.PI / 180;
-        // 屏幕包围盒：低优先级文字与已绘文字重叠时跳过，用户放大后自然显示完整属性
-        const maxLen = Math.max(...lines.map((ln) => ln.length), 1);
-        const boxW = maxLen * size * 0.62;
-        const boxH = Math.max(size, (lines.length - 1) * lineH + size);
-        let left = at[0];
-        if (hAlign === 'right') left = at[0] - boxW;
-        else if (hAlign === 'center') left = at[0] - boxW / 2;
-        let top = at[1] - boxH / 2;
-        if (vAlign === 'top') top = at[1];
-        else if (vAlign === 'alphabetic') top = at[1] - size * 0.95;
-        if (kind !== 'ref' && kind !== 'net' && kind !== 'text') {
-          const pad = 1.2;
-          let overlap = false;
-          for (const b of placedBoxes) {
-            const ix = Math.min(left + boxW, b.x + b.w) - Math.max(left, b.x);
-            const iy = Math.min(top + boxH, b.y + b.h) - Math.max(top, b.y);
-            if (ix > pad && iy > pad) { overlap = true; break; }
-          }
-          if (overlap) { ctx.restore(); return; }
-        }
-        placedBoxes.push({ x: left, y: top, w: boxW, h: boxH });
-        if (Math.abs(rot) > 0.001) {
-          ctx.translate(at[0], at[1]); ctx.rotate(rot);
-          for (let i = 0; i < lines.length; i++) ctx.fillText(lines[i], 0, i * lineH);
-        } else {
-          for (let i = 0; i < lines.length; i++) ctx.fillText(lines[i], at[0], at[1] + i * lineH);
-        }
-        ctx.restore();
-      };
-      for (const t of items) drawText(t);
-    }
-
-    _updateChrome() {
-      const hud = $('#schHud'), chip = $('#schChip'), empty = $('#schEmpty'), emptyText = $('#schEmptyText'), loading = $('#schLoading');
-      const available = !!(this.data && this.data.available);
-      if (empty) empty.classList.toggle('hidden', available);
-      if (emptyText && !available) emptyText.textContent = (this.data && this.data.note) || '连接嘉立创工程或打开本地工程后，可在这里对照查看原理图。';
-      if (loading && !S.ui.docsLoading && !S.ui.schLoading) loading.classList.add('hidden');
-      const sh = this.data?.sheet || {};
-      const pg = this.data?.page || {};
-      const st = pg.stats || {};
-      if (chip) {
-        const label = sh.label || [sh.schematic_name, sh.title].filter(Boolean).join(' · ') || sh.title || '原理图';
-        const src = this.data?.source === 'jlc' ? '嘉立创实时' : (this.data?.source === 'local' ? '本地只读' : '');
-        chip.innerHTML = `<b>${esc(label)}</b>${src ? `<span class="sep">·</span><span>${esc(src)}</span>` : ''}`;
-      }
-      if (hud) {
-        const zoom = this.view.fit > 0 ? Math.round(this.view.s / this.view.fit * 100) : 0;
-        hud.textContent = available ? `${st.components ?? 0} 元件 · ${st.wires ?? 0} 导线 · ${zoom}%` : '—';
-      }
-    }
-
-    _bind() {
-      const c = this.canvas;
-      c.addEventListener('wheel', (e) => {
-        if (!this.data) return;
-        e.preventDefault();
-        const rect = c.getBoundingClientRect();
-        const factor = Math.exp(-e.deltaY * 0.0014);
-        this.zoomBy(factor, e.clientX - rect.left, e.clientY - rect.top);
-      }, { passive: false });
-      c.addEventListener('pointerdown', (e) => {
-        if (!this.data || e.button !== 0) return;
-        c.setPointerCapture?.(e.pointerId);
-        this.drag = { x: e.clientX, y: e.clientY, ox: this.view.ox, oy: this.view.oy };
-        c.classList.add('dragging');
-      });
-      c.addEventListener('pointermove', (e) => {
-        if (!this.drag) return;
-        this.view.ox = this.drag.ox + (e.clientX - this.drag.x);
-        this.view.oy = this.drag.oy + (e.clientY - this.drag.y);
-        this.draw();
-      });
-      const endDrag = (e) => {
-        if (!this.drag) return;
-        this.drag = null;
-        c.classList.remove('dragging');
-        try { c.releasePointerCapture?.(e.pointerId); } catch (_) { /* ignore */ }
-      };
-      c.addEventListener('pointerup', endDrag);
-      c.addEventListener('pointercancel', endDrag);
-      c.addEventListener('dblclick', () => this.fit());
-    }
-  }
-
-  function docsSignature(docs) {
-    if (!docs) return '';
-    return [
-      docs.source || docs.format || '',
-      docs.project_uuid || '',
-      docs.file_path || '',
-      ...(docs.pcbs || []).map((p) => p.uuid),
-      ...(docs.sheets || []).map((s) => s.uuid),
-    ].join('|');
-  }
-
-  function renderDocSelectors() {
-    const docs = S.ui.docs || {};
-    const snap = getSnap() || {};
-    const pcbs = docs.pcbs || [];
-    const pcbSel = $('#pcbDocSelect');
-    const meta = $('#pcbDocMeta');
-    if (pcbSel) {
-      if (!pcbs.length) {
-        pcbSel.innerHTML = '<option value="">当前快照（未列出多 PCB）</option>';
-        pcbSel.disabled = true;
-      } else {
-        pcbSel.innerHTML = pcbs.map((p) => {
-          const board = p.board ? `${p.board} / ` : '';
-          return `<option value="${esc(p.uuid)}">${esc(board + (p.title || p.name || 'PCB'))}</option>`;
-        }).join('');
-        const active = String(docs.current_pcb_uuid || snap.pcb_uuid || '');
-        const found = pcbs.find((p) => String(p.uuid) === active);
-        if (found) pcbSel.value = active;
-        else if (pcbs[0]) pcbSel.value = pcbs[0].uuid;
-        pcbSel.disabled = pcbs.length <= 1 || docs.source === 'cached' || (!docs.source && !docs.format);
-      }
-    }
-    if (meta) {
-      if (docs.source === 'local') meta.textContent = `${pcbs.length} 块 PCB · 离线只读`;
-      else if (docs.source === 'jlc') meta.textContent = `${pcbs.length} 块 PCB · 实时`;
-      else meta.textContent = '缓存快照';
-    }
-
-    const sheets = docs.sheets || [];
-    const schSel = $('#schDocSelect');
-    if (schSel) {
-      if (!sheets.length) {
-        schSel.innerHTML = '<option value="">暂无原理图</option>';
-        schSel.disabled = true;
-      } else {
-        const groups = docs.schematics || [];
-        const known = new Set();
-        let html = '';
-        for (const g of groups) {
-          const gs = (g.sheets || []).filter((s) => s.uuid);
-          if (!gs.length) continue;
-          known.add(g.uuid);
-          html += `<optgroup label="${esc(g.name || '原理图')}">` + gs.map((s) =>
-            `<option value="${esc(s.uuid)}">${esc(s.title || s.name || '图页')}</option>`
-          ).join('') + '</optgroup>';
-        }
-        const rest = sheets.filter((s) => s.uuid && !known.has(s.schematic_uuid));
-        if (rest.length) {
-          html += '<optgroup label="其他图页">' + rest.map((s) =>
-            `<option value="${esc(s.uuid)}">${esc((s.schematic_name ? s.schematic_name + ' · ' : '') + (s.title || s.name || '图页'))}</option>`
-          ).join('') + '</optgroup>';
-        }
-        schSel.innerHTML = html || '<option value="">暂无原理图</option>';
-        const cur = sheets.find((s) => String(s.uuid) === String(S.ui.schSheet || ''));
-        if (cur) schSel.value = cur.uuid;
-        else if (sheets[0]) schSel.value = sheets[0].uuid;
-        schSel.disabled = sheets.length <= 1;
-      }
-    }
-  }
-
-  async function loadSchematic(sheetId) {
-    const target = String(sheetId || '').trim();
-    if (!target) {
-      S.ui.schSheet = '';
-      S.ui.schLoading = false;
-      $('#schLoading')?.classList.add('hidden');
-      if (S.schViewer) {
-        S.schViewer.data = null;
-        S.schViewer._updateChrome();
-      }
-      return;
-    }
-    S.ui.schSheet = target;
-    S.ui.schLoading = true;
-    const seq = ++S.ui.schSeq;
-    const loadEl = $('#schLoading');
-    if (loadEl) loadEl.classList.remove('hidden');
-    try {
-      const data = await apiGet('/api/schematic?sheet=' + encodeURIComponent(target));
-      if (seq !== S.ui.schSeq) return;
-      if (S.schViewer) S.schViewer.setPage(data || {}, { fit: true });
-      const sel = $('#schDocSelect');
-      if (sel && target) sel.value = target;
-    } catch (err) {
-      if (seq !== S.ui.schSeq) return;
-      if (S.schViewer) S.schViewer.setPage({ available: false, source: '', sheet: {}, note: '加载原理图失败：' + (err.message || String(err)) }, { fit: true });
-    } finally {
-      if (seq === S.ui.schSeq) {
-        S.ui.schLoading = false;
-        if (loadEl) loadEl.classList.add('hidden');
-      }
-    }
-  }
-
-  async function refreshProjectDocs({ forceSchematic = false } = {}) {
-    const seq = ++S.ui.docsSeq;
-    S.ui.docsLoading = true;
-    const spin = $('#schLoading');
-    spin?.classList.remove('hidden');
-    try {
-      const docs = await apiGet('/api/project/docs');
-      if (seq !== S.ui.docsSeq) return;
-      if (!docs || docs.ok === false) throw new Error(docs?.error?.message || '读取工程文档清单失败');
-      S.ui.docsLoading = false;
-      S.ui.docs = docs;
-      renderDocSelectors();
-      const sig = docsSignature(docs);
-      const docChanged = sig !== S.ui.docsSig;
-      S.ui.docsSig = sig;
-      const sheets = docs.sheets || [];
-      const still = sheets.find((s) => String(s.uuid) === String(S.ui.schSheet || ''));
-      const next = still || sheets[0] || null;
-      if (!next) {
-        await loadSchematic('');
-        return;
-      }
-      if (forceSchematic || docChanged || !still) {
-        await loadSchematic(next.uuid);
-      } else if (S.schViewer && !S.schViewer.data) {
-        await loadSchematic(next.uuid);
-      }
-    } catch (err) {
-      if (seq !== S.ui.docsSeq) return;
-      S.ui.docsLoading = false;
-      S.ui.docs = { ok: true, source: 'cached', pcbs: [], schematics: [], sheets: [], note: '读取工程文档清单失败：' + (err.message || String(err)) };
-      renderDocSelectors();
-      if (S.schViewer) S.schViewer.setPage({ available: false, source: '', sheet: {}, note: '读取工程文档清单失败：' + (err.message || String(err)) }, { fit: true });
-    }
-  }
-
-  function applyBoardMode() {
-    const ws = $('#docWorkspace');
-    if (!ws) return;
-    const mode = S.ui.schMode === 'schematic' ? 'schematic' : 'pcb';
-    ws.classList.toggle('mode-schematic', mode === 'schematic');
-    ws.classList.toggle('mode-pcb', mode === 'pcb');
-    ws.classList.toggle('sch-collapsed', mode === 'pcb' && !!S.ui.schCollapsed);
-    $$('#viewModeSeg button').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
-    const tg = $('#btnToggleSchematic');
-    if (tg) {
-      tg.classList.toggle('hidden', mode === 'schematic');
-      const sp = tg.querySelector('span');
-      if (sp) sp.textContent = S.ui.schCollapsed ? '展开原理图' : '收起原理图';
-      tg.title = S.ui.schCollapsed ? '在左侧展开原理图对照' : '收起左侧原理图，放大 PCB 视图';
-    }
-    const note = $('#stageModeNote');
-    if (note) {
-      note.textContent = mode === 'schematic'
-        ? '原理图只读对照 · 右侧可切回 PCB 分屏'
-        : (S.ui.schCollapsed ? 'PCB 全宽分析 · 与嘉立创 EDA 并行' : '与嘉立创 EDA 并行 · 左侧原理图对照 / 右侧 PCB 分析');
-    }
-    requestAnimationFrame(() => {
-      if (S.schViewer) S.schViewer.onShow(true);
-      if (S.viewer) { S.viewer.resize(); S.viewer.fit(false); }
-    });
-  }
-
-  function setBoardMode(mode) {
-    S.ui.schMode = mode === 'schematic' ? 'schematic' : 'pcb';
-    applyBoardMode();
-  }
-
-  async function selectPcbDoc(pcbUuid) {
-    const target = String(pcbUuid || '').trim();
-    const cur = String(getSnap()?.pcb_uuid || '');
-    if (!target || target === cur) return;
-    showStageLoading(true, '正在切换 PCB…', '在嘉立创 EDA 中打开并同步所选 PCB 文档');
-    try {
-      const res = await apiPost('/api/board/select', { pcb_uuid: target });
-      if (!res || !res.ok) throw new Error(res?.error?.message || '切换 PCB 失败');
-      if (res.jlc) S.jlc = { ...S.jlc, ...res.jlc };
-      if (res.docs) {
-        S.ui.docs = res.docs;
-        S.ui.docsSig = docsSignature(res.docs);
-        renderDocSelectors();
-        const s = res.board?.snapshot || {};
-        S.ui.boardDocKey = [s.source || '', s.project_path || '', s.project_uuid || '', s.pcb_uuid || ''].join('|');
-      }
-      applyBoardPayload(res.board, { fit: true });
-      const name = res.board?.snapshot?.board || res.board?.snapshot?.pcb_name || 'PCB';
-      toast(`已切换到「${name}」`, 'success', 3200);
-    } catch (err) {
-      toast('切换 PCB 失败：' + (err.message || String(err)), 'error', 5200);
-      renderDocSelectors();
-    } finally {
-      showStageLoading(false);
-    }
-  }
-
   function renderBoardSide() {
     const el = $('#boardSide');
     if (!el) return;
@@ -2670,13 +951,16 @@
     const stale = !!getState().stale;
     const w = fmtNum(stats.board_w_mm ?? milToMm(snap.bounds?.w));
     const h = fmtNum(stats.board_h_mm ?? milToMm(snap.bounds?.h));
-    const rows = sideLayerRows(snap);
     const syncText = isDemo ? '内置演示数据 · 不来自真实工程' : (isLocal ? `离线解析于 ${fmtTime(snap.synced_at)} · 只读` : (stale ? `缓存于 ${fmtTime(snap.synced_at)} · 等待重新连接` : `同步于 ${fmtTime(snap.synced_at)}`));
-    const layersHtml = rows.map((r) => {
-      if (r.sep) return '<div class="layer-sep"></div>';
-      const on = S.ui.layers[r.key] !== false;
-      return `<button type="button" class="layer-row ${on ? '' : 'off'}" data-layer-toggle="${r.key}" title="${on ? '点击隐藏' : '点击显示'}${esc(r.label)}"><span class="layer-dot ${r.round ? 'round' : ''}" style="background:${r.color}"></span><span class="layer-name">${esc(r.label)}</span><span class="layer-count">${r.count} ${r.unit}</span><span class="layer-eye">${icon(on ? 'eye' : 'eye-off')}</span></button>`;
-    }).join('');
+    const live = !isDemo && !isLocal && !!getState().connected;
+    const netHint = isDemo ? '演示网络' : (isLocal ? '离线只读' : (live ? '点击高亮到 EDA' : '点击高亮'));
+    const tipText = isDemo
+      ? '这是合成演示板，仅用于体验 AI 读取整板数据与问答，不会操作任何嘉立创工程。'
+      : (isLocal
+        ? '本地工程离线只读：同步板图会重新解析 .eprj3 / .eprj2 文件，AI 可读取整板数据；实时选中联动与受控修改需连接嘉立创 EDA。'
+        : (live
+          ? '点击网络可在嘉立创 EDA 中高亮；在嘉立创 PCB 中点选或框选对象，右侧 AI 会自动识别当前选中。'
+          : '当前是上次同步的缓存板图，尚未连接嘉立创 EDA；请先到连接中心连接后同步板图。'));
     el.innerHTML = `
       <div class="side-block newproj-side-block">
         <button class="newproj-btn" type="button" data-action="new-project" title="同时在本地和嘉立创 EDA 新建同名工程">
@@ -2698,139 +982,236 @@
       </div>
       ${balanceSideBlockHtml()}
       <div class="side-block">
-        <div class="side-head"><span class="side-title">图层与标记</span><button class="side-action" type="button" data-action="layers-all-on">${icon('eye')}全部显示</button></div>
-        <div class="layer-list">${layersHtml}</div>
-      </div>
-      <div class="side-block">
-        <div class="side-head"><span class="side-title">网络 · ${(snap.nets || []).length}</span>${getState().highlighted_net ? `<button class="side-action" type="button" data-action="clear-focus">${icon('x')}清除高亮</button>` : '<span class="side-action" style="pointer-events:none">点击高亮</span>'}</div>
+        <div class="side-head"><span class="side-title">网络 · ${(snap.nets || []).length}</span>${getState().highlighted_net ? `<button class="side-action" type="button" data-action="clear-focus">${icon('x')}清除高亮</button>` : `<span class="side-action" style="pointer-events:none">${netHint}</span>`}</div>
         <div class="net-search">${icon('search')}<input type="text" id="netSearch" value="${esc(S.ui.netQuery)}" placeholder="搜索网络名…" autocomplete="off" spellcheck="false"></div>
         <div class="net-list" id="netList"></div>
       </div>
-      <div class="side-tip">${icon('info')}<span>${isDemo ? '这是合成演示板，点选器件、高亮网络都在本地完成，不会操作任何嘉立创工程。' : (isLocal ? '这是本地工程离线只读板图：点选器件、高亮网络、查看铺铜都在本地完成，不会联动或修改嘉立创 EDA 工程；实时 DRC 与 AI 改板需先连接嘉立创。' : '点击网络可高亮；点选器件或 DRC 标记时，会同步在嘉立创 EDA 中定位视图。')}</span></div>`;
+      <div class="side-tip">${icon('info')}<span>${esc(tipText)}</span></div>`;
     renderNetList();
     renderAiTools();
-    renderPourLegend();
   }
 
-  // ==========================================================================
-  // 画布周边 UI
-  // ==========================================================================
   // ========================================================================
-  function updateHudText() {
-    const v = S.viewer, snap = getSnap();
-    if (!v || !snap) return;
-    const zoomPct = Math.round((v.view.s / Math.max(v.view.fit, 1e-6)) * 100);
-    const z = $('#hudZoom');
-    if (z) z.textContent = `缩放 ${zoomPct}%`;
-    const layersEl = $('#hudLayers');
-    if (layersEl) {
-      const L = S.ui.layers;
-      const vis = [];
-      (snap.layers || []).filter((l) => l.type === 'copper').sort((a, b) => a.id - b.id).forEach((l) => {
-        if (L[String(l.id)] !== false) vis.push(l.id === 1 ? '顶层' : l.id === 2 ? '底层' : (l.label || `层${l.id}`));
+  // 板图工作区：嘉立创选中实时联动 + AI 可读数据摘要（不再展示预览画布）
+  // ========================================================================
+  function liveSelectionShort(it) {
+    if (!it || typeof it !== 'object') return '';
+    if (it.kind === 'component') return String(it.designator || it.label || it.primitive_id || '器件');
+    if (it.kind === 'pad') return it.designator ? `${it.designator}-${it.pad_number || ''}` : `焊盘 ${it.pad_number || it.primitive_id}`;
+    if (it.kind === 'track') return `走线 ${it.primitive_id}`;
+    if (it.kind === 'via') return `过孔 ${it.primitive_id}`;
+    if (it.kind === 'pour') return `铺铜 ${it.net || it.primitive_id}`;
+    return `${it.kind_label || '图元'} ${it.primitive_id || ''}`.trim();
+  }
+
+  function selMeta(k, v) {
+    return `<span class="sel-meta"><em>${esc(k)}</em><b>${esc(String(v == null || v === '' ? '—' : v))}</b></span>`;
+  }
+
+  function selectionItemHtml(it) {
+    if (!it || typeof it !== 'object') return '';
+    const kind = String(it.kind || 'other');
+    const kindLabel = String(it.kind_label || '图元');
+    const pid = String(it.primitive_id || '');
+    const label = String(it.label || pid || kindLabel);
+    const metas = [];
+    const netChips = [];
+    if (kind === 'component') {
+      if (it.value) metas.push(selMeta('值', it.value));
+      if (it.name && it.name !== it.value) metas.push(selMeta('名称', it.name));
+      if (it.footprint) metas.push(selMeta('封装', it.footprint));
+      if (it.layer_label) metas.push(selMeta('层', it.layer_label));
+      if (it.x_mm != null && it.y_mm != null) metas.push(selMeta('坐标', `${fmtNum(it.x_mm, 2)}, ${fmtNum(it.y_mm, 2)} mm`));
+      if (it.rotation != null) metas.push(selMeta('旋转', `${it.rotation}°`));
+      const pads = Array.isArray(it.pads) ? it.pads : [];
+      pads.slice(0, 16).forEach((p) => {
+        const net = p.net ? String(p.net) : 'NC';
+        netChips.push(`<button type="button" class="sel-net ${p.net ? '' : 'nc'}" ${p.net ? `data-action="highlight-sel-net" data-net="${esc(p.net)}"` : 'disabled'} title="${esc(p.net ? '在嘉立创中高亮该网络' : '未连接网络')}">${esc(p.number || '?')}<i>→</i>${esc(net)}</button>`);
       });
-      if (!vis.length) vis.push('铜层隐藏');
-      if (L.silk !== false) vis.push('丝印');
-      if (L.drc !== false) vis.push('DRC');
-      layersEl.textContent = vis.join(' · ');
+      if (pads.length > 16) netChips.push(`<span class="sel-more">…共 ${pads.length} 个焊盘</span>`);
+    } else if (kind === 'pad') {
+      const comp = [it.designator, it.component_value, it.component_footprint].filter(Boolean).join(' · ');
+      if (comp) metas.push(selMeta('所属', comp));
+      metas.push(selMeta('网络', it.net || '未连接'));
+      if (it.layer_label) metas.push(selMeta('层', it.layer_label));
+      if (it.x_mm != null && it.y_mm != null) metas.push(selMeta('坐标', `${fmtNum(it.x_mm, 2)}, ${fmtNum(it.y_mm, 2)} mm`));
+    } else if (kind === 'track') {
+      metas.push(selMeta('网络', it.net || '未连接'));
+      if (it.layer_label) metas.push(selMeta('层', it.layer_label));
+      if (it.length_mm != null) metas.push(selMeta('长度', `${fmtNum(it.length_mm, 3)} mm`));
+      if (it.width_mm != null) metas.push(selMeta('线宽', `${fmtNum(it.width_mm, 3)} mm`));
+      if ([it.x1_mm, it.y1_mm, it.x2_mm, it.y2_mm].every((v) => v != null)) {
+        metas.push(selMeta('起止', `(${fmtNum(it.x1_mm, 2)}, ${fmtNum(it.y1_mm, 2)}) → (${fmtNum(it.x2_mm, 2)}, ${fmtNum(it.y2_mm, 2)}) mm`));
+      }
+    } else if (kind === 'via') {
+      metas.push(selMeta('网络', it.net || '未连接'));
+      if (it.x_mm != null && it.y_mm != null) metas.push(selMeta('坐标', `${fmtNum(it.x_mm, 2)}, ${fmtNum(it.y_mm, 2)} mm`));
+      if (it.diameter_mm != null) metas.push(selMeta('外径', `${fmtNum(it.diameter_mm, 3)} mm`));
+      if (it.hole_mm != null) metas.push(selMeta('孔径', `${fmtNum(it.hole_mm, 3)} mm`));
+    } else if (kind === 'pour') {
+      metas.push(selMeta('网络', it.net || '未连接'));
+      if (it.layer_label) metas.push(selMeta('层', it.layer_label));
+      if (it.pour_id && it.pour_id !== pid) metas.push(selMeta('所属铜区', it.pour_id));
+      if (it.fill_count) metas.push(selMeta('铜皮', `${it.fill_count} 块`));
+      if (it.area_mm2 != null) metas.push(selMeta('面积', `${fmtNum(it.area_mm2, 2)} mm²`));
+    } else {
+      metas.push(selMeta('类型', it.primitive_type || 'Unknown'));
+      if (it.net) metas.push(selMeta('网络', it.net));
+      if (it.layer_label) metas.push(selMeta('层', it.layer_label));
+      if (it.x_mm != null && it.y_mm != null) metas.push(selMeta('坐标', `${fmtNum(it.x_mm, 2)}, ${fmtNum(it.y_mm, 2)} mm`));
     }
-  }
-
-  function renderPourLegend() {
-    const box = $('#pourLegend');
-    if (!box) return;
-    const snap = getSnap();
-    const poursAll = (snap && Array.isArray(snap.pours)) ? snap.pours : [];
-    const blocks = pourBlocksOf(snap);
-    if (!poursAll.length) {
-      box.className = 'pour-legend hidden';
-      box.innerHTML = '';
-      return;
-    }
-    const L = S.ui.layers || {};
-    const hiddenPours = S.ui.hiddenPours || {};
-    const itemHtml = blocks.map((b) => {
-      const layerOff = L[String(b.layer)] === false;
-      const regionOff = !!hiddenPours[b.key];
-      const off = layerOff || regionOff;
-      const areaTxt = b.area > 0 ? `${fmtNum(b.area, b.area >= 100 ? 0 : 1)} mm²` : '';
-      const stateTxt = layerOff ? '该层已隐藏' : (regionOff ? '已排除，点击显示' : '点击排除该铜区');
-      const tip = `${b.source === 'fill' ? '实心填充铜皮' : (b.pourName || b.pourId || '铺铜')}${b.fillId ? ` · ${b.fillId}` : ''}${b.net ? ` · ${b.net}` : ''} · ${stateTxt}`;
-      return `<button type="button" class="pour-legend-item ${off ? 'off' : ''}" data-pour-toggle="${esc(b.key)}" aria-pressed="${off ? 'false' : 'true'}" title="${esc(tip)}">
-        <span class="pour-dot" style="background:${b.color}"></span>
-        <b>${esc(pourLayerLabel(b.layer))}铜区 ${b.idx + 1}</b>
-        ${b.net ? `<span class="pour-net">${esc(b.net)}</span>` : ''}
-        <span class="pour-area">${off ? (layerOff ? '层隐藏' : '已排除') : esc(areaTxt)}</span>
-        <span class="pour-eye">${icon(off ? 'eye-off' : 'eye')}</span>
-      </button>`;
-    }).join('');
-    const emptyZones = poursAll.filter((p) => !(Array.isArray(p.fills) && p.fills.length)).length;
-    const topCount = blocks.filter((b) => b.layer === 1).length;
-    const botCount = blocks.filter((b) => b.layer === 2).length;
-    const layerSplit = [
-      topCount ? `顶层 ${topCount} 块` : '',
-      botCount ? `底层 ${botCount} 块` : '',
-    ].filter(Boolean).join(' · ');
-    box.className = 'pour-legend';
-    box.innerHTML = `<div class="pour-legend-head">
-        <span>铺铜 / 铜皮分布 · ${blocks.length ? `${blocks.length} 块` : '未填充'}</span>
-        <span class="pour-legend-tip">${layerSplit || '实心=铺铜 · 留空=避让'}</span>
+    return `<div class="sel-item kind-${esc(kind)}">
+      <div class="sel-item-top">
+        <span class="sel-kind">${esc(kindLabel)}</span>
+        <span class="sel-item-title">${esc(label)}</span>
+        ${pid ? `<span class="sel-item-id">${esc(pid)}</span>` : ''}
       </div>
-      ${itemHtml || `<div class="pour-legend-empty">已读取到 ${poursAll.length} 个铺铜边框，但未读取到实际铺铜填充。</div>`}
-      ${blocks.length ? '<div class="pour-legend-foot">暖色为顶层铜区、蓝色为底层铜区；点击铜区行或小眼睛可单独排除 / 显示该铜区，隐藏顶层可单独查看底层。</div>' : ''}
-      ${emptyZones && blocks.length ? `<div class="pour-legend-foot">另有 ${emptyZones} 个铺铜边框尚未填充。</div>` : ''}`;
+      ${metas.length ? `<div class="sel-metas">${metas.join('')}</div>` : ''}
+      ${netChips.length ? `<div class="sel-nets">${netChips.join('')}</div>` : ''}
+    </div>`;
   }
 
-  function updateCanvasChrome() {
-    const snap = getSnap();
-    if (!snap) return;
+  function observeSelectionCardHtml(snap, state) {
+    const jlc = S.jlc || {};
+    const isDemo = snap.source === 'demo';
+    const isLocal = isLocalSnapshot(snap);
+    const live = !!state.connected && !isLocal && !isDemo;
+    const ls = state.live_selection || null;
+    const items = (ls && ls.available !== false && Array.isArray(ls.items)) ? ls.items : [];
+    let headRight = '';
+    if (live) {
+      headRight = `<span class="sel-live"><i></i>实时联动中</span>`;
+    } else {
+      headRight = `<span class="sel-offline">未联动</span>`;
+    }
+    let body = '';
+    if (!live) {
+      let msg = '';
+      if (isDemo) msg = '当前是合成演示板，没有嘉立创编辑器联动。连接嘉立创 EDA 并同步真实工程后，在嘉立创 PCB 中点击 / 框选对象即可自动同步到 AI。';
+      else if (isLocal) msg = '当前是本地工程离线只读模式：AI 可读取整板数据，但不会联动嘉立创编辑器。连接嘉立创 EDA 后，在 PCB 画布点击或框选器件、焊盘、走线、过孔、铺铜，这里会实时识别。';
+      else msg = '尚未连接嘉立创 EDA。请先到连接中心点击「连接嘉立创」并同步板图；之后在嘉立创 PCB 中点选或框选对象，这里会自动识别并同步给 AI 副驾。';
+      body = `<div class="sel-empty"><div class="sel-empty-ico">${icon(isLocal || isDemo ? 'info' : 'plug')}</div><div><b>${isLocal ? '离线只读模式' : (isDemo ? '演示板模式' : '等待连接嘉立创')}</b><span>${esc(msg)}</span></div></div>`;
+    } else if (!ls) {
+      body = `<div class="sel-empty"><div class="sel-empty-ico"><span class="mini-spin"></span></div><div><b>正在读取嘉立创当前选中…</b><span>在嘉立创 EDA 的 PCB 画布上点击或框选对象，工作台会自动同步给右侧 AI 副驾。</span></div></div>`;
+    } else if (ls.error && !items.length) {
+      body = `<div class="sel-empty warn"><div class="sel-empty-ico">${icon('alert')}</div><div><b>读取选中对象失败</b><span>${esc(ls.error)}。工作台会在下一轮自动重试；也可以直接单独点选一个对象后再提问。</span></div></div>`;
+    } else if (ls.available === false) {
+      const reason = String(ls.reason || '');
+      let title = '当前没有可用的 PCB 选中对象';
+      let msg = '请确认嘉立创 EDA 当前处于 PCB 标签页并已同步板图。';
+      if (reason === 'active_document_not_pcb') {
+        title = '当前活动标签页不是 PCB';
+        msg = '请切回嘉立创 EDA 的 PCB 标签页，在画布中点击 / 框选对象后再提问；切回后这里会自动恢复联动。';
+      } else if (reason === 'pcb_mismatch') {
+        title = '嘉立创当前 PCB 与工作台快照不一致';
+        msg = '请先在嘉立创切换到目标 PCB，再点上方「同步板图」，然后点选对象向 AI 提问。';
+      }
+      body = `<div class="sel-empty warn"><div class="sel-empty-ico">${icon('info')}</div><div><b>${esc(title)}</b><span>${esc(msg)}</span></div></div>`;
+    } else if (!items.length) {
+      body = `<div class="sel-empty"><div class="sel-empty-ico">${icon('board')}</div><div><b>在嘉立创 EDA 中点击 / 框选一个对象</b><span>器件、焊盘、走线、过孔、铺铜都可以。选中后这里会显示对象详情，右侧 AI 副驾也会知道“这个 / 选中的 / 高亮的”指的是谁。</span></div></div>`;
+    } else {
+      body = `<div class="sel-list">${items.map(selectionItemHtml).join('')}</div>
+        <div class="sel-actions">
+          <button class="btn ghost sm" type="button" data-action="ask-selection-explain">${icon('sparkles')}问 AI 这是什么</button>
+          <button class="btn ghost sm" type="button" data-action="ask-selection-check">${icon('review')}让 AI 检查选中对象</button>
+        </div>
+        <div class="sel-ai-hint">${icon('info')}<span>右侧 AI 副驾已同步识别上述对象；也可以直接问“这个器件 / 这条走线有什么问题？”</span></div>`;
+    }
+    const countTxt = items.length > 1 ? ` · ${items.length} 个对象` : '';
+    const timeTxt = (live && ls && ls.ts && !ls.error) ? `<span class="sel-time">${icon('clock')}${esc(fmtTime(ls.ts))}</span>` : '';
+    return `<section class="obs-card sel-card">
+      <div class="obs-card-head">
+        <div class="obs-card-title">${icon('sparkles')}<span>嘉立创 EDA 当前选中${esc(countTxt)}</span></div>
+        <div class="sel-head-right">${timeTxt}${headRight}</div>
+      </div>
+      ${body}
+    </section>`;
+  }
+
+  function observeSummaryCardHtml(snap, state) {
+    const stats = snap.stats || {};
     const src = sourceInfo();
-    const chip = $('#canvasSourceChip');
-    if (chip) {
-      chip.className = `canvas-source-chip ${src.cls}`;
-      chip.innerHTML = `<span class="dot"></span><b>${esc(snap.board || '未命名')}</b><span class="sep">·</span><span>${esc(src.text)} · PCB 分析</span>`;
-    }
-    renderPourLegend();
-    updateHudText();
+    const isDemo = snap.source === 'demo';
+    const isLocal = isLocalSnapshot(snap);
+    const stale = !!state.stale;
+    const pours = Array.isArray(snap.pours) ? snap.pours : [];
+    let blocks = [];
+    try { blocks = pourBlocksOf(snap) || []; } catch (e) { blocks = []; }
+    const pourBlockCount = blocks.length;
+    const drc = snap.drc || {};
+    const totalDrc = Number(drc.total ?? (drc.violations || []).length ?? 0);
+    const syncText = isDemo ? '内置演示数据' : (isLocal ? `离线解析于 ${fmtTime(snap.synced_at)} · 只读` : (stale ? `缓存于 ${fmtTime(snap.synced_at)}` : `同步于 ${fmtTime(snap.synced_at)}`));
+    const noteText = isDemo
+      ? '演示板数据由工作台内置生成，不来自真实工程；AI 仍可完整读取这些器件、网络与 DRC 示例数据。'
+      : (isLocal
+        ? '离线只读数据直接来自本地 .eprj3 / .eprj2 工程文件，不需要启动嘉立创 EDA；AI 可读取整板器件、焊盘、网络、走线、过孔与铺铜数据。'
+        : (stale
+          ? '当前显示上次同步的缓存数据；重新连接嘉立创并点击「同步板图」后，AI 才会读取最新板图。'
+          : '工作台不再展示 PCB / 原理图预览，定位为嘉立创 EDA 的辅助工具；点「同步板图」后 AI 仍会读取完整器件、焊盘、网络、走线、过孔、铺铜与 DRC 数据，并在每次提问前注入嘉立创当前选中对象。'));
+    const badgeCls = isDemo ? 'gray' : (isLocal ? 'teal' : (stale ? 'amber' : 'teal'));
+    return `<section class="obs-card">
+      <div class="obs-card-head">
+        <div class="obs-card-title">${icon('clipboard')}<span>AI 已读取的板图数据</span></div>
+        <span class="badge ${badgeCls}">${esc(src.text)}</span>
+      </div>
+      <div class="obs-board-line">
+        <b>${esc(snap.board || '未命名板图')}</b>
+        <span>${esc(snap.title || '—')} · ${esc(snap.pcb || snap.pcb_name || '—')} · ${esc(syncText)}</span>
+      </div>
+      <div class="obs-stats">
+        <div class="obs-stat"><span>器件 / 焊盘</span><b>${stats.components ?? 0}<small> / ${stats.pads ?? 0}</small></b></div>
+        <div class="obs-stat"><span>网络</span><b>${stats.nets ?? 0}</b></div>
+        <div class="obs-stat"><span>走线</span><b>${stats.tracks ?? 0}<small> 段 · ${fmtNum(stats.track_length_mm ?? 0, 1)} mm</small></b></div>
+        <div class="obs-stat"><span>过孔</span><b>${stats.vias ?? 0}</b></div>
+        <div class="obs-stat"><span>铺铜</span><b>${pours.length}<small> 边框 · ${pourBlockCount || 0} 块铜区</small></b></div>
+        <div class="obs-stat ${totalDrc > 0 ? 'warn' : ''}"><span>DRC 违规</span><b>${totalDrc}<small> 项${drc.state ? ` · ${esc(String(drc.state))}` : ''}</small></b></div>
+      </div>
+      <div class="obs-note">${icon('info')}<span>${esc(noteText)}</span></div>
+    </section>`;
   }
 
-  function hideCanvasTooltip() {
-    const tt = $('#canvasTooltip');
-    if (tt) tt.classList.add('hidden');
-    const hc = $('#hudCoords');
-    if (hc) hc.textContent = 'X — · Y —';
+  function renderObserveStage() {
+    const root = $('#boardObserve');
+    if (!root) return;
+    const snap = getSnap();
+    if (!snap) { root.innerHTML = ''; return; }
+    const state = getState();
+    root.innerHTML = `<div class="observe-wrap">
+      ${observeSelectionCardHtml(snap, state)}
+      ${observeSummaryCardHtml(snap, state)}
+    </div>`;
   }
 
-  function handleCanvasHover(hover, pt) {
-    const snap = getSnap(), v = S.viewer;
-    if (!snap || !v) return;
-    if (pt) {
-      const w = v.screenToWorld(pt.x, pt.y);
-      const b = snap.bounds || { minX: 0, minY: 0 };
-      const hc = $('#hudCoords');
-      if (hc) hc.textContent = `X ${milToMm(w[0] - (b.minX || 0))} mm · Y ${milToMm(w[1] - (b.minY || 0))} mm`;
-    }
-    const tt = $('#canvasTooltip');
-    if (!tt) return;
-    if (!hover || !pt) { tt.classList.add('hidden'); return; }
-    let html = '';
-    if (hover.kind === 'comp') {
-      const c = hover.comp;
-      const nets = unique((c.pads || []).map((p) => p.net));
-      html = `<div class="tt-title">${esc(c.designator)} <span style="font-weight:500;color:#cfdcef">${esc(c.value || c.name || '')}</span></div><div class="tt-sub">${esc(c.footprint || '—')}${compKindLabel(c) ? ' · ' + esc(compKindLabel(c)) : ''} · ${(c.pads || []).length} 焊盘${nets.length ? ' · ' + esc(nets.slice(0, 3).join(' / ')) : ''}</div>`;
-    } else if (hover.kind === 'marker') {
-      const vio = hover.marker.v;
-      html = `<div class="tt-title" style="color:#ffb3ba">${esc(vio.type_label || vio.type || 'DRC 违规')}${vio.designator ? ' · ' + esc(vio.designator) : ''}</div><div class="tt-sub">${esc((vio.explanation || '点击定位到板图').slice(0, 70))}</div>`;
-    }
-    if (!html) { tt.classList.add('hidden'); return; }
-    tt.innerHTML = html;
-    tt.classList.remove('hidden');
-    const wrap = $('#canvasWrap');
-    const ww = wrap ? wrap.clientWidth : 600, wh = wrap ? wrap.clientHeight : 400;
-    const left = clamp(pt.x + 14, 8, Math.max(8, ww - 246));
-    const top = clamp(pt.y, 34, Math.max(34, wh - 34));
-    tt.style.left = left + 'px';
-    tt.style.top = top + 'px';
+  async function pollJlcSelection(force = false) {
+    if (S.ui.selectionPollBusy) return;
+    if (document.hidden || S.ui.streaming || S.ui.syncing || S.ui.projectOpening || S.ui.mcpBusy) return;
+    if (!force && S.view !== 'board') return;
+    const snap = getSnap();
+    const state = getState();
+    if (!snap || snap.source !== 'jlc' || !state.connected) return;
+    S.ui.selectionPollBusy = true;
+    try {
+      const data = await apiGet('/api/jlc/selection');
+      if (!data || !data.ok || !data.state) return;
+      const st = data.state;
+      const ls = st.live_selection || null;
+      const sig = [
+        st.connected ? 1 : 0,
+        ls ? (ls.seq ?? '') : 'none',
+        ls ? (ls.available === false ? '0' : '1') : '',
+        ls ? (ls.reason || '') : '',
+        ls && ls.error ? ls.error : '',
+        st.selected_component || '',
+        ls && Array.isArray(ls.items) ? ls.items.map((x) => `${x.kind}:${x.primitive_id}`).join(',') : '',
+      ].join('|');
+      if (sig !== S.ui.selectionSig) {
+        S.ui.selectionSig = sig;
+        applyBoardState(st, { noFly: true });
+      } else if (st.connected !== !!getState().connected) {
+        applyBoardState(st, { noFly: true });
+      }
+    } catch (e) { /* 静默失败：下一轮继续 */ }
+    finally { S.ui.selectionPollBusy = false; }
   }
 
   // ========================================================================
@@ -3630,7 +2011,6 @@ function constraintState() {
     st.byId[c.id] = { ...(st.byId[c.id] || {}), ...c };
     if (!st.order.includes(c.id)) st.order.unshift(c.id);
     st.order.sort((a, b) => Number(st.byId[b]?.created_ts || 0) - Number(st.byId[a]?.created_ts || 0));
-    if (S.viewer && S.viewer._scheduleDraw) S.viewer._scheduleDraw();
   }
 
   function rerenderChangeCards(cid) {
@@ -3676,7 +2056,7 @@ function constraintState() {
       btns.push(`<span class="change-working"><span class="mini-spin"></span>${status === 'undoing' ? '正在撤销并校验，请不要关闭嘉立创…' : '正在写入嘉立创并校验，请不要关闭嘉立创…'}</span>`);
     }
     if (!['executing', 'undoing'].includes(status)) {
-      btns.push(`<button class="btn ghost sm" type="button" data-change-locate="${esc(c.id)}" ${dis}>${icon('board')}在板图定位</button>`);
+      btns.push(`<button class="btn ghost sm" type="button" data-change-locate="${esc(c.id)}" ${dis}>${icon('board')}在嘉立创定位</button>`);
     }
     const ico = status === 'pending' ? 'edit' : (status === 'executed' || status === 'undone' ? 'check' : (status === 'cancelled' ? 'x' : 'alert'));
     const targetText = c.target_type ? `对象 ${c.target_label || c.primitive_id || '—'}` : `器件 ${c.designator || '—'}`;
@@ -3724,45 +2104,36 @@ function constraintState() {
       delete S.ui.changeBusy[cid];
       rerenderChangeCards(cid);
       refreshJlc().catch(() => {});
-      if (S.viewer && S.viewer._scheduleDraw) S.viewer._scheduleDraw();
+      pollJlcSelection(false);
     }
   }
 
   function locateChange(cid) {
     const c = S.ui.changes.byId[cid];
     if (!c) return;
+    const goBoardThen = (fn) => {
+      if (S.view !== 'board') { setView('board'); setTimeout(fn, 200); } else fn();
+    };
     if (c.target_type) {
-      const pv = c.status === 'pending' ? c : { target_type: c.target_type, action: c.action, before: c.before, after: c.after };
-      const go = () => {
-        if (c.status === 'pending') applyBoardState({ preview_change_id: cid }, { noFly: true, local: true });
-        if (S.viewer && S.viewer.flyToPrimitivePreview) S.viewer.flyToPrimitivePreview(pv);
-      };
-      if (S.view !== 'board') {
-        setView('board');
-        setTimeout(go, 280);
-      } else {
-        go();
-      }
+      const pid = String(c.primitive_id || (c.after && c.after.id) || (c.before && c.before.id) || '').trim();
+      if (!pid) { toast('这条变更没有可定位的图元 id。', 'warn'); return; }
+      goBoardThen(() => {
+        showStageLoading(true, '正在嘉立创 EDA 中定位图元…', `图元 ${pid}`);
+        apiPost('/api/jlc/action', { action: 'select_primitive', payload: { primitive_id: pid } })
+          .then((res) => {
+            if (res && res.ok) { toast(res.summary || '已在嘉立创中选中图元', 'success', 3200); pollJlcSelection(true); }
+            else toast((res && res.error && res.error.message) || (res && res.error) || '在嘉立创中定位失败', 'warn', 4600);
+          })
+          .catch((err) => toast('无法连接本地服务：' + (err.message || String(err)), 'error'))
+          .finally(() => showStageLoading(false));
+      });
       return;
     }
     const des = ['executed', 'undo_failed', 'undoing'].includes(c.status)
       ? ((c.after && c.after.designator) || c.designator)
       : ((c.before && c.before.designator) || c.designator);
     if (!getComp(des)) { toast(`当前板图中找不到位号为 ${des} 的器件（可能需要先同步板图）。`, 'warn'); return; }
-    const keepPreview = c.status === 'pending' ? cid : null;
-    if (keepPreview) applyBoardState({ preview_change_id: keepPreview }, { noFly: true, local: true });
-    const reframe = () => {
-      if (!keepPreview || !S.viewer) return;
-      applyBoardState({ preview_change_id: keepPreview }, { noFly: true, local: true });
-      if (c.action === 'move' && S.viewer.flyToPreview) S.viewer.flyToPreview(c);
-    };
-    if (S.view !== 'board') {
-      setView('board');
-      setTimeout(() => { selectComponentByDes(des, { fly: true }); setTimeout(reframe, 360); }, 180);
-    } else {
-      selectComponentByDes(des, { fly: true });
-      setTimeout(reframe, 360);
-    }
+    goBoardThen(() => selectComponentByDes(des));
   }
 
   function toolChipHtml(t) {
@@ -4175,10 +2546,17 @@ function constraintState() {
     if (!snap) return;
     const ai = S.settings?.ai || {};
     const cfg = !!ai.configured;
-    const sel = getComp(getState().selected_component);
+    const state = getState();
+    const ls = state.live_selection;
+    const lsItems = (ls && ls.available !== false && Array.isArray(ls.items)) ? ls.items : [];
+    let liveFocus = '';
+    if (lsItems.length === 1) liveFocus = liveSelectionShort(lsItems[0]);
+    else if (lsItems.length > 1) liveFocus = `选中 ${lsItems.length} 项`;
+    const sel = getComp(state.selected_component);
+    const focus = liveFocus || (sel ? sel.designator : '');
     const stats = snap.stats || {};
     const sub = $('#aiSub');
-    if (sub) sub.textContent = `上下文：${stats.components ?? 0} 器件 · ${stats.nets ?? 0} 网络${sel ? ` · 已选 ${sel.designator}` : ''}`;
+    if (sub) sub.textContent = `上下文：${stats.components ?? 0} 器件 · ${stats.nets ?? 0} 网络${focus ? ' · 已选 ' + focus : ''}`;
     const pill = $('#aiModelPill');
     if (pill) {
       pill.textContent = cfg ? (ai.model || '未命名模型') : '离线演示';
@@ -4187,7 +2565,7 @@ function constraintState() {
     const banner = $('#aiOfflineBanner');
     if (banner) banner.classList.toggle('hidden', cfg);
     const ctx = $('#ctxChip');
-    if (ctx) ctx.textContent = `上下文：${sel ? '整板 + ' + sel.designator : '整板'}`;
+    if (ctx) ctx.textContent = `上下文：整板${focus ? ' + 选中 ' + focus : ''}`;
     syncComposer();
   }
 
@@ -4250,6 +2628,14 @@ function constraintState() {
       if (S.view === 'connect') renderConnect();
       renderOverview();
       refreshJlc().catch(() => {});
+      if (S.jlc.connected && getSnap()) {
+        if (S.board.state) S.board.state.connected = true;
+        S.ui.selectionSig = '';
+        renderBoardSide();
+        renderObserveStage();
+        renderAiChrome();
+        setTimeout(() => pollJlcSelection(true), 220);
+      }
     }
   }
 
@@ -4277,6 +2663,13 @@ function constraintState() {
       else toast('已断开嘉立创连接', 'success', 2800);
     } finally {
       S.ui.mcpBusy = false;
+      S.ui.selectionSig = '';
+      if (getSnap()) {
+        S.board.state = { ...S.board.state, connected: false, attached_session: null, live_selection: null, selected_component: null, highlighted_net: null };
+        renderBoardSide();
+        renderObserveStage();
+        renderAiChrome();
+      }
       updateTopbar();
       if (S.view === 'connect') renderConnect();
       renderOverview();
@@ -4313,15 +2706,16 @@ function constraintState() {
     S.board.focusAppliedTs = now;
     applyBoardState({ selected_component: des, focus: { type: 'component', designator: des, ts: now } }, { noFly: true, local: true });
     apiPost('/api/jlc/action', { action: 'select_component', payload: { designator: des } }).then((res) => {
-      if (res && res.ok) applyBoardState(res.state, { noFly: true });
-      else if (res && res.error) toast('选中联动失败：' + (res.error.message || '未知错误'), 'warn');
+      if (res && res.ok) {
+        applyBoardState(res.state, { noFly: true });
+        setTimeout(() => pollJlcSelection(true), 260);
+      } else if (res && res.error) toast('选中联动失败：' + (res.error.message || '未知错误'), 'warn');
     }).catch((err) => { toast('无法连接本地服务：' + err.message, 'error'); });
   }
 
-  function selectComponentByDes(des, { fly = false } = {}) {
+  function selectComponentByDes(des) {
     const c = getComp(des);
     if (!c) { toast(`当前板图中没有位号为 ${des} 的器件。`, 'warn'); return; }
-    if (fly && S.viewer) S.viewer.flyToComp(c.designator, { pulse: true });
     handleCanvasSelect(c.designator);
   }
 
@@ -4339,20 +2733,11 @@ function constraintState() {
 
   function clearFocus() {
     S.board.focusAppliedTs = 0;
-    applyBoardState({ selected_component: null, highlighted_net: null, focus: null }, { noFly: true, local: true });
+    applyBoardState({ selected_component: null, highlighted_net: null, live_selection: null, focus: null }, { noFly: true, local: true });
     apiPost('/api/board/reset_focus', {}).then((res) => {
       if (res && res.state) applyBoardState(res.state, { noFly: true });
+      pollJlcSelection(true);
     }).catch(() => { /* 本地已清除，静默即可 */ });
-  }
-
-  function handleCanvasViolation(v, idx) {
-    if (!v) return;
-    const id = v.id || `drc-${idx}`;
-    S.ui.selectedViolationId = id;
-    if (v.x != null && v.y != null && S.viewer) S.viewer.flyToPoint(v.x, v.y, { scale: 1.9, pulseR: 200 });
-    if (v.designator && getComp(v.designator)) handleCanvasSelect(v.designator);
-    else renderBoardSide();
-    if (S.viewer) S.viewer._scheduleDraw();
   }
 
   function focusViolationById(id) {
@@ -4361,14 +2746,14 @@ function constraintState() {
     if (idx < 0) return;
     const v = viols[idx];
     S.ui.selectedViolationId = id;
-    const wasBoard = S.view === 'board';
-    if (!wasBoard) setView('board');
-    setTimeout(() => {
-      if (v.x != null && v.y != null && S.viewer) S.viewer.flyToPoint(v.x, v.y, { scale: 1.9, pulseR: 200 });
+    const go = () => {
       if (v.designator && getComp(v.designator)) handleCanvasSelect(v.designator);
-      else renderBoardSide();
-      if (S.viewer) S.viewer._scheduleDraw();
-    }, wasBoard ? 30 : 140);
+      else {
+        const pos = (v.x != null && v.y != null) ? `（位置约 X=${fmtNum(v.x, 2)} mm，Y=${fmtNum(v.y, 2)} mm）` : '';
+        toast(`该 DRC 项没有关联器件位号${pos}，请在嘉立创 EDA 中按位置查看。`, 'info', 4400);
+      }
+    };
+    if (S.view !== 'board') { setView('board'); setTimeout(go, 160); } else go();
   }
 
   function goBoardThenChat(prompt) {
@@ -4456,11 +2841,12 @@ function constraintState() {
       syncBoardLoadingUI();
       S.board.snapshot = res.board.snapshot;
       S.board.state = { ...S.board.state, ...res.board.state };
-      // 同步完成后直接进入 PCB 分析视图（左侧保留原理图对照，可收起）
+      // 同步完成后进入板图工作区：不展示预览画布，展示实时选中联动 + AI 已读取的数据摘要
       if (res.jlc) S.jlc = { ...S.jlc, ...res.jlc };
       S.ui.netQuery = '';
+      S.ui.selectionSig = '';
       afterSnapshotChange({ fit: true });
-      refreshProjectDocs({ forceSchematic: true }).catch(() => {});
+      setTimeout(() => pollJlcSelection(false), 320);
       const st = res.board.snapshot.stats || {};
       toast(`已同步「${res.board.snapshot.board}」：${st.components ?? 0} 个器件 / ${st.nets ?? 0} 个网络${Number(st.drc_issues || 0) > 0 ? ` · DRC ${st.drc_issues} 项` : ''}`, 'success', 4200);
       if (res.board.warning) toast(res.board.warning, 'warn', 5200);
@@ -4562,9 +2948,8 @@ function constraintState() {
       S.board.state = { ...S.board.state, ...res.board.state };
       if (res.jlc) S.jlc = { ...S.jlc, ...res.jlc, connected: false, attached_session: null };
       S.ui.netQuery = '';
-      if (res.docs) { S.ui.docs = res.docs; S.ui.docsSig = ''; S.ui.schSheet = ''; S.ui.boardDocKey = ''; }
+      S.ui.selectionSig = '';
       afterSnapshotChange({ fit: true });
-      refreshProjectDocs({ forceSchematic: true }).catch(() => {});
       const snap = res.board.snapshot || {};
       const st = snap.stats || {};
       const fmt = String(snap.local_format || '').toUpperCase() || '本地工程';
@@ -5144,21 +3529,12 @@ function constraintState() {
       const res = await apiPost('/api/project/new', { name: np.name, parent_dir: np.parent || '' });
       if (!res || !res.ok) throw new Error(res?.error?.message || '新建工程失败');
       if (res.status) { const { ok, ...rest } = res.status; S.jlc = { ...S.jlc, ...rest }; }
-      if (res.docs) {
-        S.ui.docs = res.docs;
-        S.ui.docsSig = docsSignature(res.docs);
-        const firstSheet = (res.docs.sheets || [])[0];
-        S.ui.schSheet = firstSheet ? String(firstSheet.uuid || '') : '';
-        renderDocSelectors();
-      }
       closeModal();
       S.ui.newProj = null;
+      S.ui.selectionSig = '';
       if (res.board?.snapshot) {
-        const s = res.board.snapshot;
-        S.ui.boardDocKey = [s.source || '', s.project_path || '', s.project_uuid || '', s.pcb_uuid || ''].join('|');
         applyBoardPayload(res.board, { fit: true });
       }
-      await refreshProjectDocs({ forceSchematic: true });
       if (!res.board?.snapshot) await refreshBoardFromServer({ fit: true });
       const createdName = res.name || np.name;
       const localDir = res.local_dir ? `；本地目录：${res.local_dir}` : '';
@@ -6571,13 +4947,9 @@ function constraintState() {
       case 'refresh-balance': refreshBalance(true); break;
       case 'ai-review': goBoardThenChat(PROMPTS.review); break;
       case 'ai-prompt': goBoardThenChat(el.dataset.prompt || ''); break;
-      case 'layers-all-on':
-        Object.keys(S.ui.layers).forEach((k) => { S.ui.layers[k] = true; });
-        S.ui.hiddenPours = {};
-        renderBoardSide();
-        if (S.viewer) S.viewer.draw();
-        updateHudText();
-        break;
+      case 'ask-selection-explain': goBoardThenChat('请解释我在嘉立创 EDA 中当前选中的对象：先说明你识别到的是哪个器件/焊盘/走线/过孔/铺铜，再说明它的参数、连接了哪些网络、在当前板图中起什么作用。'); break;
+      case 'ask-selection-check': goBoardThenChat('请检查我在嘉立创 EDA 中当前选中的对象：先说明你识别到的对象，再结合整板数据检查它的连接、搭接、走线、铺铜、间距或可制造性风险，按严重程度给出判断依据与修改建议；如需改板请生成变更卡片等待我确认。'); break;
+      case 'highlight-sel-net': toggleNet(el.dataset.net || ''); break;
       case 'constraint-save': saveConstraint(); break;
       case 'constraint-reset': resetConstraint(); break;
       case 'constraint-reload': loadConstraint(true); break;
@@ -6633,13 +5005,8 @@ function constraintState() {
       renderSettings();
       if (!constraintState().loaded) loadConstraint().catch(() => {});
     } else if (view === 'board') {
-      renderBoardSide(); renderAiChrome(); updateCanvasChrome(); applyBoardMode();
-      refreshProjectDocs().catch(() => {});
-      requestAnimationFrame(() => {
-        if (S.view !== 'board') return;
-        if (S.viewer) S.viewer.onShow();
-        if (S.schViewer) S.schViewer.onShow();
-      });
+      renderBoardSide(); renderObserveStage(); renderAiChrome();
+      pollJlcSelection(true);
     }
   }
 
@@ -6666,48 +5033,10 @@ function constraintState() {
 
     // 板图工具栏
     $('#btnSyncBoard')?.addEventListener('click', () => syncBoard({ from: 'toolbar', goBoard: true }));
-    $('#btnZoomIn')?.addEventListener('click', () => S.viewer?.zoomBy(1.25));
-    $('#btnZoomOut')?.addEventListener('click', () => S.viewer?.zoomBy(0.8));
-    $('#btnZoomFit')?.addEventListener('click', () => S.viewer?.fit(true));
 
-    // 原理图 / PCB 双文档工作区
-    $('#viewModeSeg')?.addEventListener('click', (e) => {
-      const btn = e.target.closest('button[data-mode]');
-      if (!btn) return;
-      setBoardMode(btn.dataset.mode);
-    });
-    $('#btnToggleSchematic')?.addEventListener('click', () => {
-      S.ui.schCollapsed = !S.ui.schCollapsed;
-      applyBoardMode();
-    });
-    $('#schDocSelect')?.addEventListener('change', (e) => {
-      const id = String(e.target.value || '');
-      if (id) loadSchematic(id);
-    });
-    $('#btnRefreshSch')?.addEventListener('click', () => {
-      if (S.ui.schSheet) loadSchematic(S.ui.schSheet);
-      else refreshProjectDocs({ forceSchematic: true });
-    });
-    $('#btnSchZoomIn')?.addEventListener('click', () => S.schViewer?.zoomBy(1.25));
-    $('#btnSchZoomOut')?.addEventListener('click', () => S.schViewer?.zoomBy(0.8));
-    $('#btnSchZoomFit')?.addEventListener('click', () => S.schViewer?.fit());
-    $('#pcbDocSelect')?.addEventListener('change', (e) => {
-      const id = String(e.target.value || '');
-      if (id) selectPcbDoc(id);
-    });
-
-    // 板图侧栏：图层开关 / 网络点击 / 网络搜索
+    // 板图侧栏：网络点击 / 网络搜索
     const side = $('#boardSide');
     side?.addEventListener('click', (e) => {
-      const lt = e.target.closest('[data-layer-toggle]');
-      if (lt) {
-        const k = lt.dataset.layerToggle;
-        S.ui.layers[k] = !(S.ui.layers[k] !== false);
-        renderBoardSide();
-        if (S.viewer) S.viewer.draw();
-        updateHudText();
-        return;
-      }
       const net = e.target.closest('[data-net]');
       if (net) toggleNet(net.dataset.net);
     });
@@ -6716,24 +5045,6 @@ function constraintState() {
         S.ui.netQuery = e.target.value;
         renderNetList();
       }
-    });
-
-    // 分析视图铺铜图例：单独排除 / 显示某一块铜区
-    $('#pourLegend')?.addEventListener('click', (e) => {
-      const el = e.target.closest('[data-pour-toggle]');
-      if (!el || !el.dataset.pourToggle) return;
-      const key = el.dataset.pourToggle;
-      const layerKey = key.split(':')[0];
-      S.ui.hiddenPours = S.ui.hiddenPours || {};
-      const layerOff = S.ui.layers[layerKey] === false;
-      const regionOff = !!S.ui.hiddenPours[key];
-      let layerChanged = false;
-      if (layerOff) { S.ui.layers[layerKey] = true; layerChanged = true; }
-      if (layerOff || regionOff) delete S.ui.hiddenPours[key];
-      else S.ui.hiddenPours[key] = true;
-      if (layerChanged) renderBoardSide(); else renderPourLegend();
-      if (S.viewer) S.viewer.draw();
-      updateHudText();
     });
 
     // AI 副驾
@@ -7013,13 +5324,6 @@ function constraintState() {
 
   async function boot() {
     bindGlobalEvents();
-    S.viewer = new BoardViewer($('#pcbCanvas'), $('#canvasWrap'));
-    S.viewer.onSelect = (des) => handleCanvasSelect(des);
-    S.viewer.onViolation = (v, idx) => handleCanvasViolation(v, idx);
-    S.viewer.onHover = (hover, pt) => handleCanvasHover(hover, pt);
-    S.viewer.onViewChange = () => updateHudText();
-    S.schViewer = new SchematicViewer($('#schCanvas'), $('#schWrap'));
-    applyBoardMode();
     try {
       const data = await apiGet('/api/bootstrap');
       if (!data || !data.ok) throw new Error((data && data.error && data.error.message) || '初始化失败');
@@ -7036,8 +5340,6 @@ function constraintState() {
       if (data.inventory) S.inventory = data.inventory;
       const aiBoxEl = $('#aiMessages');
       if (aiBoxEl) aiBoxEl.innerHTML = '<div id="chatList"></div>';
-      S.viewer.state = S.board.state;
-      S.viewer.setSnapshot(S.board.snapshot, { fit: false });
       const initHistory = data.ai_history && typeof data.ai_history === 'object' ? data.ai_history : null;
       const initChatKey = (initHistory && initHistory.project_key) || chatProjectKeyNow();
       S.ui.chatProjectKey = initChatKey;
@@ -7059,6 +5361,11 @@ function constraintState() {
       setInterval(() => { refreshBalance(); }, 300000);
       refreshJlc().catch(() => {});
       setInterval(() => { if (S.view === 'connect' && !S.ui.syncing && !S.ui.modal) refreshJlc().catch(() => {}); }, 15000);
+      // 板图工作区：轮询嘉立创当前选中对象（后台单飞 + 只读，不会打断同步或 AI 改板）
+      setInterval(() => { pollJlcSelection(false); }, 1800);
+      window.addEventListener('focus', () => { if (S.view === 'board') pollJlcSelection(false); });
+      document.addEventListener('visibilitychange', () => { if (!document.hidden && S.view === 'board') pollJlcSelection(false); });
+      if (S.view === 'board') pollJlcSelection(true);
     } catch (err) {
       bootError(err);
     }

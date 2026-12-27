@@ -664,6 +664,128 @@ def build_board_context(snapshot: dict[str, Any], max_chars: int = 15000) -> str
     return text
 
 
+def build_selection_context(selection: dict[str, Any] | None) -> str:
+    """把嘉立创 EDA 当前选中（器件/焊盘/走线/过孔/铺铜）拼进 AI system prompt。"""
+    lines: list[str] = ["【嘉立创 EDA 当前选中（实时同步，最新一次读取）】"]
+    sel = selection if isinstance(selection, dict) else {}
+    if not sel:
+        lines.append("当前未连接嘉立创 EDA 或暂无编辑器实时选中信息；用户说“这个/选中的/高亮的”时，请结合上下文或请用户先在嘉立创 EDA 中点击对象。")
+        return "\n".join(lines)
+    if sel.get("error") and not sel.get("items"):
+        lines.append(f"读取嘉立创选中失败（{sel.get('error')}）；如用户提到选中的对象，请提示稍后重试或重新点选。")
+        return "\n".join(lines)
+    if sel.get("available") is False:
+        reason = str(sel.get("reason") or "active_document_not_pcb")
+        if reason == "active_document_not_pcb":
+            lines.append("嘉立创 EDA 当前活动标签页不是 PCB（可能是原理图或开始页），因此没有 PCB 选中对象。若用户询问“选中的”，请提醒先切回 PCB 标签页再点选。")
+        elif reason == "pcb_mismatch":
+            lines.append("嘉立创 EDA 当前活动 PCB 与工作台板图快照不是同一块板，因此无法映射选中对象；请提醒用户先点击工作台的「同步板图」再提问。")
+        else:
+            lines.append(f"当前无法读取 PCB 选中对象（{reason}）。")
+        return "\n".join(lines)
+    items = sel.get("items") if isinstance(sel.get("items"), list) else []
+    if not items:
+        lines.append("当前嘉立创 EDA 的 PCB 画布中没有选中任何对象（选择集为空）。")
+        lines.append("如果用户说“这个/高亮的/选中的”但此处为空，不要凭空猜测对象；请结合最近对话，或请用户在嘉立创 EDA 中点击/框选对象后再问。")
+        return "\n".join(lines)
+    lines.append("用户在嘉立创 EDA 中点选/框选的对象如下；“这个 / 当前选中 / 高亮的对象”默认指这些对象：")
+    for idx, it in enumerate(items[:12], 1):
+        if not isinstance(it, dict):
+            continue
+        kind = str(it.get("kind") or "other")
+        pid = str(it.get("primitive_id") or "")
+        if kind == "component":
+            des = it.get("designator") or "?"
+            val = str(it.get("value") or "").strip()
+            name = str(it.get("name") or "").strip()
+            fp = str(it.get("footprint") or "").strip()
+            head = f"{idx}. [器件] {des}"
+            if val:
+                head += f" | 值 {val}"
+            if name and name != val:
+                head += f" | 名称 {name}"
+            if fp:
+                head += f" | 封装 {fp}"
+            if it.get("layer_label"):
+                head += f" | {it.get('layer_label')}"
+            if it.get("x_mm") is not None and it.get("y_mm") is not None:
+                head += f" | 坐标 ({it.get('x_mm')}, {it.get('y_mm')}) mm"
+            if it.get("rotation") is not None:
+                head += f" | 旋转 {it.get('rotation')}°"
+            head += f" | 图元 id {pid}"
+            lines.append(head)
+            pads = it.get("pads") if isinstance(it.get("pads"), list) else []
+            if pads:
+                pad_txt = "、".join(f"{p.get('number') or '?'}→{p.get('net') or 'NC'}" for p in pads[:24] if isinstance(p, dict))
+                if len(pads) > 24:
+                    pad_txt += f" …(共{len(pads)}个焊盘)"
+                lines.append(f"   焊盘网络: {pad_txt}")
+            attrs = it.get("attrs") if isinstance(it.get("attrs"), dict) else {}
+            if attrs:
+                attrs_txt = "；".join(f"{k}={v}" for k, v in list(attrs.items())[:8])
+                lines.append(f"   属性: {attrs_txt[:400]}")
+        elif kind == "pad":
+            des = it.get("designator") or ""
+            num = it.get("pad_number") or ""
+            title = f"{des}-{num}" if des and num else (des or f"焊盘 {pid}")
+            extra = []
+            if it.get("component_value") or it.get("component_footprint"):
+                extra.append("所属器件 " + " ".join(x for x in (str(it.get("component_value") or ""), str(it.get("component_footprint") or "")) if x))
+            if it.get("net"):
+                extra.append(f"网络 {it.get('net')}")
+            if it.get("layer_label"):
+                extra.append(str(it.get("layer_label")))
+            if it.get("x_mm") is not None and it.get("y_mm") is not None:
+                extra.append(f"坐标 ({it.get('x_mm')}, {it.get('y_mm')}) mm")
+            extra.append(f"图元 id {pid}")
+            lines.append(f"{idx}. [焊盘] {title} | " + " | ".join(extra))
+        elif kind == "track":
+            parts = [f"{idx}. [走线] id {pid}", f"网络 {it.get('net') or '未连接'}"]
+            if it.get("layer_label"):
+                parts.append(str(it.get("layer_label")))
+            if it.get("length_mm") is not None:
+                parts.append(f"长 {it.get('length_mm')} mm")
+            if it.get("width_mm") is not None:
+                parts.append(f"线宽 {it.get('width_mm')} mm")
+            if None not in (it.get("x1_mm"), it.get("y1_mm"), it.get("x2_mm"), it.get("y2_mm")):
+                parts.append(f"({it.get('x1_mm')}, {it.get('y1_mm')}) → ({it.get('x2_mm')}, {it.get('y2_mm')}) mm")
+            lines.append(" | ".join(parts))
+        elif kind == "via":
+            parts = [f"{idx}. [过孔] id {pid}", f"网络 {it.get('net') or '未连接'}"]
+            if it.get("x_mm") is not None and it.get("y_mm") is not None:
+                parts.append(f"坐标 ({it.get('x_mm')}, {it.get('y_mm')}) mm")
+            if it.get("diameter_mm") is not None:
+                parts.append(f"外径 {it.get('diameter_mm')} mm")
+            if it.get("hole_mm") is not None:
+                parts.append(f"孔径 {it.get('hole_mm')} mm")
+            lines.append(" | ".join(parts))
+        elif kind == "pour":
+            parts = [f"{idx}. [铺铜] 图元 id {pid}"]
+            if it.get("pour_id") and it.get("pour_id") != pid:
+                parts.append(f"属于铺铜区 {it.get('pour_id')}")
+            parts.append(f"网络 {it.get('net') or '未连接'}")
+            if it.get("layer_label"):
+                parts.append(str(it.get("layer_label")))
+            if it.get("fill_count"):
+                parts.append(f"{it.get('fill_count')} 块铜皮")
+            if it.get("area_mm2") is not None:
+                parts.append(f"面积 {it.get('area_mm2')} mm²")
+            lines.append(" | ".join(parts))
+        else:
+            parts = [f"{idx}. [{it.get('kind_label') or '图元'}] {it.get('primitive_type') or 'Unknown'} id {pid}"]
+            if it.get("net"):
+                parts.append(f"网络 {it.get('net')}")
+            if it.get("layer_label"):
+                parts.append(str(it.get("layer_label")))
+            if it.get("x_mm") is not None and it.get("y_mm") is not None:
+                parts.append(f"坐标 ({it.get('x_mm')}, {it.get('y_mm')}) mm")
+            lines.append(" | ".join(parts))
+    if len(items) > 12:
+        lines.append(f"…还有 {len(items) - 12} 个选中对象未展开。")
+    lines.append("回答时请先明确说明你识别到的选中的是哪个对象；如需修改，仍须使用受控修改工具 propose_* 生成待确认变更卡片。")
+    return "\n".join(lines)
+
+
 def _natural_key(s: str) -> list[Any]:
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", s or "")]
 
@@ -1095,6 +1217,8 @@ def run_agent_chat(
     snapshot: dict[str, Any],
     tool_executor: Callable[[str, dict[str, Any]], dict[str, Any]],
     emit: Callable[[dict[str, Any]], None],
+    *,
+    live_selection: dict[str, Any] | None = None,
 ) -> None:
     """执行一次带工具调用的流式对话。事件通过 emit(dict) 发出。"""
     if not ai_is_configured(settings):
@@ -1131,6 +1255,8 @@ def run_agent_chat(
         + skill_block
         + "\n\n当前板图上下文（由本地工作台实时注入）：\n"
         + build_board_context(snapshot)
+        + "\n\n"
+        + build_selection_context(live_selection)
     )
     active_tools = tools_for_settings(settings)
     history = _clean_messages_for_api(messages)

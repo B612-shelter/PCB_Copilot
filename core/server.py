@@ -69,7 +69,7 @@ from .config import (
 )
 from .demo_board import build_demo_board
 from .easyeda_skill import EasyEdaSkillService
-from .jlc import JlcBridge, JlcError
+from .jlc import JlcBridge, JlcError, normalize_live_selection
 from .mcp import JlcMcpClient, McpError
 from .inventory import InventoryError, InventoryService
 from .lcsc_ai import lcsc_ai_tool, lcsc_status
@@ -193,9 +193,15 @@ class AppContext:
             "highlighted_net": None,
             "focus": None,
             "preview_change_id": None,
+            "live_selection": None,
             "revision": 0,
             "stale": False,
         }
+        self._sel_cond = threading.Condition()
+        self._sel_refreshing = False
+        self._sel_fp = ""
+        self._sel_seq = 0
+        self._sel_last_kick = 0.0
         self.port = 8765
         self.changes: dict[str, dict[str, Any]] = {}
         self.change_seq = 0
@@ -613,6 +619,7 @@ class AppContext:
                 "highlighted_net": self.state.get("highlighted_net"),
                 "focus": self.state.get("focus"),
                 "preview_change_id": self.state.get("preview_change_id"),
+                "live_selection": copy.deepcopy(self.state.get("live_selection")),
                 "revision": self.state.get("revision", 0),
                 "stale": bool(self.state.get("stale")),
                 "source": self.snapshot.get("source"),
@@ -629,6 +636,106 @@ class AppContext:
     def board_payload(self) -> dict[str, Any]:
         with self.lock:
             return {"snapshot": self.snapshot, "state": self.state_dict()}
+
+    # ---------- 嘉立创 EDA 当前选中（实时联动） ----------
+    def _live_selection_enabled_locked(self) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        attached = dict(self.attached_session) if self.attached_session else None
+        snap = self.snapshot if attached and (self.snapshot or {}).get("source") == "jlc" else None
+        return attached, snap
+
+    def _reset_live_selection_state_locked(self) -> None:
+        self._sel_fp = ""
+        self._sel_last_kick = 0.0
+
+    def _selection_error_payload_locked(self, message: str) -> dict[str, Any]:
+        self._sel_seq += 1
+        return {
+            "connected": True, "available": True, "reason": "", "active_document_type": None,
+            "active_document_uuid": "", "pcb_uuid": "", "pcb_name": "", "items": [], "count": 0,
+            "summary": "", "nets": [], "designators": [], "selected_component": None,
+            "error": message, "seq": self._sel_seq, "ts": time.time(),
+        }
+
+    def _do_live_selection_refresh(self, attached: dict[str, Any], snap: dict[str, Any], busy_timeout: float) -> None:
+        sid = str(attached.get("session_id") or "")
+        try:
+            raw = self.bridge.get_selection(sid, busy_timeout=busy_timeout)
+            if isinstance(raw, dict) and raw.get("available") is not False:
+                raw_pcb = str(raw.get("pcb_uuid") or "")
+                snap_pcb = str(snap.get("pcb_uuid") or "")
+                if raw_pcb and snap_pcb and raw_pcb != snap_pcb:
+                    raw = {**raw, "available": False, "reason": "pcb_mismatch", "primitives": []}
+            sel = normalize_live_selection(raw, snap)
+            fp = str(sel.pop("fingerprint", ""))
+            with self.lock:
+                if (not self.attached_session or self.attached_session.get("session_id") != sid
+                        or self.snapshot is not snap):
+                    return
+                if fp != self._sel_fp:
+                    self._sel_seq += 1
+                    sel["seq"] = self._sel_seq
+                    self._sel_fp = fp
+                    self._bump(selected_component=sel.get("selected_component"), live_selection=sel)
+        except JlcError as ex:
+            if ex.code == "BUSY":
+                return
+            with self.lock:
+                if (self.state.get("live_selection") is None and self.attached_session
+                        and self.snapshot is snap):
+                    payload = self._selection_error_payload_locked(ex.message)
+                    self._sel_fp = ""
+                    self._bump(live_selection=payload)
+        except Exception as ex:
+            with self.lock:
+                if (self.state.get("live_selection") is None and self.attached_session
+                        and self.snapshot is snap):
+                    payload = self._selection_error_payload_locked(f"读取嘉立创选中失败：{ex}")
+                    self._sel_fp = ""
+                    self._bump(live_selection=payload)
+        finally:
+            with self._sel_cond:
+                self._sel_refreshing = False
+                self._sel_cond.notify_all()
+
+    def refresh_live_selection(self, *, blocking: bool = True, busy_timeout: float = 0.06,
+                               max_wait: float = 1.5) -> None:
+        """刷新嘉立创 EDA 当前选中对象；blocking=True 时供聊天前同步读取，失败/CLI 忙时使用已有缓存。"""
+        with self._sel_cond:
+            if self._sel_refreshing:
+                if not blocking:
+                    return
+                deadline = time.time() + max(0.0, max_wait)
+                while self._sel_refreshing:
+                    remain = deadline - time.time()
+                    if remain <= 0:
+                        break
+                    self._sel_cond.wait(min(remain, 0.15))
+                return
+            with self.lock:
+                attached, snap = self._live_selection_enabled_locked()
+            if not attached or snap is None:
+                return
+            self._sel_refreshing = True
+            self._sel_last_kick = time.time()
+        if blocking:
+            self._do_live_selection_refresh(attached, snap, busy_timeout)
+        else:
+            threading.Thread(target=self._do_live_selection_refresh, args=(attached, snap, busy_timeout), daemon=True).start()
+
+    def trigger_live_selection_refresh(self) -> bool:
+        """前端轮询触发：后台刷新、立即返回；同一时间只允许一个刷新任务，避免阻塞主流程。"""
+        now = time.time()
+        with self._sel_cond:
+            if self._sel_refreshing or now - self._sel_last_kick < 0.55:
+                return False
+            with self.lock:
+                attached, snap = self._live_selection_enabled_locked()
+            if not attached or snap is None:
+                return False
+            self._sel_refreshing = True
+            self._sel_last_kick = now
+        threading.Thread(target=self._do_live_selection_refresh, args=(attached, snap, 0.03), daemon=True).start()
+        return True
 
     # ---------- 多 PCB / 多原理图 / 多图页 ----------
     @staticmethod
@@ -847,7 +954,9 @@ class AppContext:
     def load_demo(self) -> dict[str, Any]:
         with self.lock:
             self.snapshot = finalize_snapshot(build_demo_board())
-            self._bump(selected_component=None, highlighted_net=None, focus=None, preview_change_id=None, stale=False)
+            self._reset_live_selection_state_locked()
+            self._bump(selected_component=None, highlighted_net=None, focus=None, preview_change_id=None,
+                       live_selection=None, stale=False)
             # 主动切回演示板时清掉真实板图缓存，下次启动仍默认展示演示板
             try:
                 BOARD_CACHE_FILE.unlink(missing_ok=True)
@@ -871,7 +980,9 @@ class AppContext:
             # 切换到离线只读板图时先取消嘉立创会话挂接，避免“已连接却读到本地快照”的歧义；
             # 嘉立创编辑器本身不受影响，需要实时联动时在连接页重新连接即可。
             self.attached_session = None
-            self._bump(selected_component=None, highlighted_net=None, focus=None, preview_change_id=None, stale=False)
+            self._reset_live_selection_state_locked()
+            self._bump(selected_component=None, highlighted_net=None, focus=None, preview_change_id=None,
+                       live_selection=None, stale=False)
             if save_cache:
                 self._save_cache()
             return self.board_payload()
@@ -906,7 +1017,8 @@ class AppContext:
     def disconnect_session(self) -> dict[str, Any]:
         with self.lock:
             self.attached_session = None
-            self.state["preview_change_id"] = None
+            self._reset_live_selection_state_locked()
+            self._bump(selected_component=None, preview_change_id=None, live_selection=None)
         return self.jlc_status()
 
     def pick_project_file(self, initial: str | None = None) -> dict[str, Any]:
@@ -1162,7 +1274,9 @@ class AppContext:
         with self.lock:
             self.attached_session = current
             self.snapshot = snap
-            self._bump(selected_component=None, highlighted_net=None, focus=None, preview_change_id=None, stale=False)
+            self._reset_live_selection_state_locked()
+            self._bump(selected_component=None, highlighted_net=None, focus=None, preview_change_id=None,
+                       live_selection=None, stale=False)
             self._save_cache()
             payload = self.board_payload()
         return payload
@@ -3079,7 +3193,9 @@ return { saved: true, actual, created_id: createdId, rebuilt };
 
         if name == "clear_focus":
             with self.lock:
-                self._bump(selected_component=None, highlighted_net=None, focus=None, preview_change_id=None)
+                self._reset_live_selection_state_locked()
+                self._bump(selected_component=None, highlighted_net=None, focus=None, preview_change_id=None,
+                           live_selection=None)
             cleared, jerr = self._jlc_control("clear_highlight") if self._jlc_view_enabled() else (False, "")
             summary = "已清除选中与网络高亮" + ("（嘉立创 EDA 已同步）" if cleared else "")
             return {"ok": True, "summary": summary, "info": {"jlc_cleared": cleared}, "state": self.state_dict()}
@@ -3229,6 +3345,18 @@ return { saved: true, actual, created_id: createdId, rebuilt };
         if action == "zoom_board":
             ok, jerr = self._jlc_control("zoom_board") if self._jlc_view_enabled() else (False, "")
             return {"ok": True, "summary": "已在嘉立创 EDA 中适应板框" if ok else "已适应板框", "state": self.state_dict(), "info": {"jlc": ok, "jlc_error": jerr}}
+        if action == "select_primitive":
+            pid = str(payload.get("primitive_id") or payload.get("id") or "").strip()
+            if not pid:
+                raise JlcError("缺少要定位的图元 id", "BAD_REQUEST")
+            if not self._jlc_view_enabled():
+                return {"ok": False, "error": "未连接嘉立创 EDA 或当前不是实时板图，无法在嘉立创中定位图元。", "state": self.state_dict()}
+            try:
+                self.bridge.select_primitive(self.attached_session["session_id"], pid)
+            except JlcError as ex:
+                return {"ok": False, "error": f"嘉立创定位图元失败：{ex.message}", "state": self.state_dict()}
+            self.trigger_live_selection_refresh()
+            return {"ok": True, "summary": f"已在嘉立创 EDA 中选中并缩放到图元 {pid}", "state": self.state_dict()}
         raise JlcError(f"不支持的操作：{action}", "BAD_REQUEST")
 
     # ---------- 导出 ----------
@@ -3398,6 +3526,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/jlc/status":
                 self._json({"ok": True, **self.ctx.jlc_status(include_projects=True)})
+                return
+            if path == "/api/jlc/selection":
+                self.ctx.trigger_live_selection_refresh()
+                self._json({"ok": True, "state": self.ctx.state_dict()})
                 return
             if path == "/api/skills/easyeda/status":
                 self._json({"ok": True, "skill": self.ctx.easyeda_skill.status()})
@@ -3713,9 +3845,18 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
 
         try:
+            # 发送前同步刷新一次嘉立创选中对象，保证用户刚在 EDA 里点选后立即提问也能命中；
+            # CLI 正忙时跳过并沿用最近一次轮询缓存，不阻塞聊天。
+            try:
+                self.ctx.refresh_live_selection(blocking=True, busy_timeout=0.12, max_wait=1.2)
+            except Exception:
+                pass
             ctx_state = self.ctx.state_dict()
             sse({"type": "meta", "offline": not ai_is_configured(self.ctx.settings), "state": ctx_state})
-            run_agent_chat(self.ctx.settings, messages, self.ctx.snapshot, self.ctx.execute_tool, sse)
+            run_agent_chat(
+                self.ctx.settings, messages, self.ctx.snapshot, self.ctx.execute_tool, sse,
+                live_selection=copy.deepcopy(ctx_state.get("live_selection")),
+            )
         except AiError as ex:
             try:
                 sse({"type": "error", "message": ex.message, "code": ex.code, "detail": ex.detail, "hint": ex.hint})

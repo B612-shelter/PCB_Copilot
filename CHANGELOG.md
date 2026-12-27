@@ -4,6 +4,25 @@
 > 仓库：https://github.com/B612-shelter/PCB_Copilot
 > 本文件按版本持续记录迭代内容，配合 GitHub 提交历史作为连续开发记录。
 
+## 2026-12-27 · v0.3.26 — 删除板图 PCB / 原理图预览，新增嘉立创选中实时联动与 AI 上下文注入
+
+- **需求背景**：用户明确工作台定位为与嘉立创 EDA 并行、帮助加速使用嘉立创的辅助工具而非替代品：① 删除板图工作区里的 PCB 画布预览与原理图预览（用户称“快照功能”），但保留「同步板图」并确保 AI 仍能读取整块板图（器件、焊盘、网络、走线、过孔、铺铜、DRC）；② 在嘉立创 EDA 中点击 / 框选 / 高亮器件、焊盘、走线、过孔或铺铜后，工作台与右侧 AI 副驾实时识别“当前选中的对象”，可直接围绕它提问。
+- **后端：只读读取嘉立创当前选中**
+  - 新增 `core/jlc_live_selection.js`：调用 `eda.dmt_SelectControl.getCurrentDocumentInfo()` 判断当前活动文档类型（仅 `EDMT_EditorDocumentType.PCB = 3` 时读取），不调用 `openDocument` 切换用户标签页；在 PCB 下通过 `eda.pcb_SelectControl.getAllSelectedPrimitives()` 读取选中图元并截取 `primitiveType / primitiveId / designator / padNumber / net / layer / x / y / x1..y2 / lineWidth / diameter / holeDiameter` 等标量字段。
+  - `core/jlc.py`：`_run / _call / invoke` 新增 `busy_timeout` 非排队锁获取（CLI 忙时抛 `JlcError(..., "BUSY")`，高频选中轮询不阻塞同步与 AI 改板）；新增 `get_selection(session_id, busy_timeout=0.05)`、`select_primitive(session_id, primitive_id)`；新增 `normalize_live_selection(raw, snapshot)` 把图元按 id 映射到快照（Component → components[id]；Pad / ComponentPad → 器件焊盘或独立焊盘，支持最长器件 id 前缀回溯；Line → tracks；Via → vias；Pour / Fill / Poured / Region → pours / fills），输出 `kind / kind_label / primitive_id / label / summary / designator / net / layer_label / x_mm / y_mm / length_mm / width_mm / x1..y2 / diameter_mm / hole_mm / pour_id / fill_count / area_mm2` 等，以及 `available / reason / pcb_uuid / pcb_name / items / count / summary / nets / designators / selected_component / seq / ts`。
+  - `core/server.py`：`AppContext` 新增 `live_selection` 状态与后台单飞刷新 `refresh_live_selection / trigger_live_selection_refresh`（默认非排队 `busy_timeout=0.03`，节流 0.55s，CLI 忙静默跳过，仅 fingerprint 变化时 `seq += 1`、更新 `selected_component` 与 `live_selection`）；同步前校验活动 `pcb_uuid` 与快照 `pcb_uuid`，不一致返回 `reason=pcb_mismatch` 防止 AI 误映射；新增 `GET /api/jlc/selection` 与 `POST /api/jlc/action` 的 `select_primitive`；`_handle_chat` 发送前阻塞刷新当前选中（上限 1.2s）并把 `live_selection` 传给 AI。
+  - `core/ai.py`：新增 `build_selection_context(selection)` 注入系统提示词（活动文档非 PCB / PCB 不一致 / 空选择 / 选中项逐条详情，最多 12 项），要求 AI 必须先说明识别到的对象，不得臆测；修改仍必须走 `propose_*` 生成待确认变更卡片。
+- **前端：移除预览画布，改为选中联动面板**
+  - `static/index.html`、`static/app.css`、`static/app.js`：删除板图页的原理图 / PCB 分段切换、原理图预览、PCB Canvas、缩放按钮、图层开关、铺铜图例、文档下拉与 `BoardViewer` / `SchematicViewer` 及文档刷新逻辑；中间区域改为 `.observe-stage`，包含「嘉立创 EDA 当前选中」与「AI 已读取的板图数据」两张卡片（器件 / 焊盘、网络、走线总长、过孔、铺铜边框与铜区数、DRC 违规数、同步时间与说明）。
+  - 选中卡片实时展示嘉立创当前选中对象（类型徽标、标题 / 值 / 封装 / 层 / 网络 / 坐标 / 旋转 / 长度 / 线宽 / 过孔尺寸 / 铜皮数与面积），器件焊盘网络胶囊可点击在嘉立创高亮；提供「问 AI 这是什么」「让 AI 检查选中对象」快捷提问；设备状态覆盖未连接、本地离线只读、演示板、读取失败、活动标签页非 PCB、PCB 与快照不一致、空选择。
+  - 轮询：`pollJlcSelection` 每约 1.8s 在板图页可见且非生成 / 同步 / 项目打开 / 连接中时调用 `/api/jlc/selection`，按 `seq / available / reason / selected_component / 图元列表` 签名变化才重绘；页面聚焦 / 切回板图 / 同步完成时立即刷新。`renderAiChrome` 的 `aiSub` 与 `ctxChip` 显示「已选 C1 / 铺铜 GND / 选中 N 项」等上下文。
+  - 其他清理：删除 `sideLayerRows`、`renderPourLegend`、`updateCanvasChrome` 等预览周边函数；变更卡片按钮改为「在嘉立创定位」，图元变更调用 `select_primitive`，器件变更调用 `select_component`；DRC 无位号项改为提示坐标在嘉立创查看；新建工程 / 离线打开 / 同步板图 / 断开连接的逻辑去掉文档预览依赖。
+- **实测**：
+  - 使用隔离 headless 嘉立创示例会话（`eprj3-example.eprj3`，12 器件 / 2 网络 / 2 走线 / 2 铺铜）：选中 C1 时页面显示器件卡（180pF、C0402、顶层、7.34/17.07 mm、270°、1→GND、2→VCC），`aiSub` 为「已选 C1」；通过 API 切换 C2 后约 3 秒页面自动更新为 C2；选中走线 `62c924ee718e4734` 显示 GND / 顶层 / 5.343 mm / 0.254 mm；选中铺铜 `ac977897d05771d3` 显示 GND / 顶层 / 2 块铜皮 / 681.02 mm²。
+  - 点击「问 AI 这是什么」真实调用 DeepSeek：AI 首先识别「你选中的是电容 C1（图元 id af904f310668056e，不是焊盘/走线/过孔/铺铜）」并围绕 C1 的 180pF / C0402 / GND 与 VCC 连接作答，确认选中上下文注入生效。
+  - 点击「同步板图」成功（toast 已同步 Board1：12 个器件 / 2 个网络），加载遮罩正常退出，随后选中卡片恢复实时联动；断开连接后卡片回到「未联动 / 等待连接嘉立创」，`aiSub` 清空已选；离线只读模式（`/api/local/open` 示例工程）显示「离线只读模式 / 本地工程 · EPRJ3 离线只读」；1600×900 与 1366×768 截图布局正常，页面控制台 `errors=[]`。
+  - 测试完成后已恢复用户真实工程的 `data/board_cache.json` 并重启服务。`APP_VERSION` 升至 `0.3.26`，`README.md`、`CHANGELOG.md` 同步更新并推送 GitHub。
+
 ## 2026-12-26 · v0.3.25 — 新增「新建工程」（本地目录 + 嘉立创同名空白工程），实时原理图改用工程导出精确解析
 
 - **需求背景**：用户希望在「当前板图」上方新增「新建工程」入口，点击后工作台同时创建本地工程目录与嘉立创 EDA 同名新工程（空白工程也可）；同时指出左侧只读实时原理图准确度太低（只是引脚拼出的占位框、文字重叠、图形缺失），需要显著提高准确度。

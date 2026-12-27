@@ -8,7 +8,9 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -29,7 +31,9 @@ SNAPSHOT_JS_PATH = Path(__file__).resolve().parent / "jlc_snapshot.js"
 DOCS_JS_PATH = Path(__file__).resolve().parent / "jlc_docs.js"
 SCHEMATIC_JS_PATH = Path(__file__).resolve().parent / "jlc_schematic.js"
 LIVE_SCHEMATIC_JS_PATH = Path(__file__).resolve().parent / "jlc_live_schematic.js"
+LIVE_SELECTION_JS_PATH = Path(__file__).resolve().parent / "jlc_live_selection.js"
 NEW_PROJECT_JS_PATH = Path(__file__).resolve().parent / "jlc_new_project.js"
+MIL_TO_MM = 0.0254
 
 
 class JlcError(Exception):
@@ -101,6 +105,368 @@ def _extract_error(payload: Any) -> tuple[str, str]:
     return "JLC_ERROR", str(payload)
 
 
+def _sel_mm(v: Any) -> float | None:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(f):
+        return None
+    return round(f * MIL_TO_MM, 3)
+
+
+def _sel_raw_xy(raw: dict[str, Any], origin: dict[str, Any], x_keys: tuple[str, ...], y_keys: tuple[str, ...]) -> tuple[float | None, float | None]:
+    x = next((raw.get(k) for k in x_keys if isinstance(raw.get(k), (int, float))), None)
+    y = next((raw.get(k) for k in y_keys if isinstance(raw.get(k), (int, float))), None)
+    if x is None or y is None:
+        return None, None
+    min_x = float(origin.get("minX") or origin.get("min_x") or 0.0)
+    max_y = float(origin.get("maxY") or origin.get("max_y") or 0.0)
+    return round((float(x) - min_x) * MIL_TO_MM, 3), round((max_y - float(y)) * MIL_TO_MM, 3)
+
+
+def _sel_layer_label(snapshot: dict[str, Any], layer: Any) -> str:
+    if layer is None or layer == "":
+        return ""
+    try:
+        lid = int(layer)
+    except (TypeError, ValueError):
+        return str(layer)
+    for entry in snapshot.get("layers") or []:
+        try:
+            if int(entry.get("id")) == lid:
+                return str(entry.get("label") or entry.get("name") or f"Layer {lid}")
+        except (TypeError, ValueError):
+            continue
+    return f"Layer {lid}"
+
+
+def _sel_comp_value_text(comp: dict[str, Any]) -> str:
+    parts = []
+    val = str(comp.get("value") or "").strip()
+    name = str(comp.get("name") or "").strip()
+    fp = str(comp.get("footprint") or "").strip()
+    if val:
+        parts.append(val)
+    if name and name != val:
+        parts.append(name)
+    if fp:
+        parts.append(fp)
+    return " · ".join(parts)
+
+
+def normalize_live_selection(raw: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, Any]:
+    """把嘉立创实时选中图元映射到当前工作台板图快照（器件 / 焊盘 / 走线 / 过孔 / 铺铜）。"""
+    snap = snapshot or {}
+    origin = snap.get("origin_raw") or {}
+    comps = [c for c in (snap.get("components") or []) if isinstance(c, dict)]
+    comps_by_id = {str(c.get("id") or ""): c for c in comps if c.get("id")}
+    comp_ids_desc = sorted(comps_by_id.keys(), key=len, reverse=True)
+    comp_pad_map: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+    for comp in comps:
+        for pad in comp.get("pads") or []:
+            pid = str(pad.get("id") or "")
+            if pid:
+                comp_pad_map[pid] = (comp, pad)
+    free_pad_map = {str(p.get("id") or ""): p for p in (snap.get("free_pads") or []) if isinstance(p, dict) and p.get("id")}
+    tracks_by_id = {str(t.get("id") or ""): t for t in (snap.get("tracks") or []) if isinstance(t, dict) and t.get("id")}
+    vias_by_id = {str(v.get("id") or ""): v for v in (snap.get("vias") or []) if isinstance(v, dict) and v.get("id")}
+    pours_by_id: dict[str, dict[str, Any]] = {}
+    fill_map: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+    for pour in snap.get("pours") or []:
+        if not isinstance(pour, dict):
+            continue
+        pid = str(pour.get("id") or "")
+        if pid:
+            pours_by_id[pid] = pour
+        for fill in pour.get("fills") or []:
+            if isinstance(fill, dict) and fill.get("id"):
+                fill_map[str(fill["id"])] = (pour, fill)
+
+    doc_type = raw.get("active_document_type")
+    active_doc_uuid = str(raw.get("active_document_uuid") or "")
+    pcb_uuid = str(raw.get("pcb_uuid") or "")
+    pcb_name = str(raw.get("pcb_name") or "")
+    available = raw.get("available") is not False
+    reason = "" if available else str(raw.get("reason") or "active_document_not_pcb")
+
+    items: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    designators: list[str] = []
+    nets: list[str] = []
+
+    def add_item(item: dict[str, Any], designator: str = "", item_nets: list[str] | None = None) -> None:
+        items.append(item)
+        if designator and designator not in designators:
+            designators.append(designator)
+        for n in item_nets or []:
+            if n and n not in nets:
+                nets.append(n)
+
+    if available:
+        raw_items = raw.get("primitives") if isinstance(raw.get("primitives"), list) else []
+        for raw_item in raw_items:
+            if not isinstance(raw_item, dict):
+                continue
+            prim_type = str(raw_item.get("primitiveType") or raw_item.get("type") or "Unknown")
+            pid = str(raw_item.get("primitiveId") or raw_item.get("id") or "")
+            if not pid:
+                continue
+            type_l = prim_type.lower()
+            dedup_key = (type_l, pid)
+            if dedup_key in seen:
+                continue
+            seen.add(dedup_key)
+
+            if type_l == "component":
+                comp = comps_by_id.get(pid)
+                if comp is None:
+                    des = str(raw_item.get("designator") or "")
+                    comp = next((c for c in comps if des and c.get("designator") == des), None)
+                if comp is not None:
+                    des = str(comp.get("designator") or "")
+                    layer = comp.get("layer")
+                    x_mm, y_mm = _sel_mm(comp.get("x")), _sel_mm(comp.get("y"))
+                    pads = [
+                        {"number": str(p.get("number") or ""), "net": str(p.get("net") or ""), "id": str(p.get("id") or "")}
+                        for p in (comp.get("pads") or [])
+                    ]
+                    comp_nets = []
+                    for p in pads:
+                        if p["net"] and p["net"] not in comp_nets:
+                            comp_nets.append(p["net"])
+                    attrs = comp.get("attrs") if isinstance(comp.get("attrs"), dict) else {}
+                    attrs_brief = {str(k): str(v) for k, v in list(attrs.items())[:8] if v is not None and str(v).strip()}
+                    value_text = _sel_comp_value_text(comp)
+                    label = f"{des} · {value_text}" if value_text else des
+                    summary = f"器件 {des}" + (f"（{value_text}）" if value_text else "") + f"，{_sel_layer_label(snap, layer) or '—'}" + (f"，坐标 ({x_mm}, {y_mm}) mm" if x_mm is not None and y_mm is not None else "")
+                    add_item({
+                        "kind": "component",
+                        "kind_label": "器件",
+                        "primitive_id": pid,
+                        "primitive_type": prim_type,
+                        "label": label,
+                        "summary": summary,
+                        "designator": des,
+                        "value": str(comp.get("value") or ""),
+                        "name": str(comp.get("name") or ""),
+                        "footprint": str(comp.get("footprint") or ""),
+                        "layer": layer,
+                        "layer_label": _sel_layer_label(snap, layer),
+                        "x_mm": x_mm,
+                        "y_mm": y_mm,
+                        "rotation": comp.get("rotation"),
+                        "pads": pads,
+                        "nets": comp_nets,
+                        "net": comp_nets[0] if len(comp_nets) == 1 else "",
+                        "attrs": attrs_brief,
+                    }, des, comp_nets)
+                else:
+                    des = str(raw_item.get("designator") or "")
+                    layer = raw_item.get("layer")
+                    x_mm, y_mm = _sel_raw_xy(raw_item, origin, ("x", "cx"), ("y", "cy"))
+                    label = f"{des or '器件'} {pid}"
+                    add_item({
+                        "kind": "component", "kind_label": "器件", "primitive_id": pid, "primitive_type": prim_type,
+                        "label": label, "summary": f"器件 {label}（当前快照中未找到，可同步板图）",
+                        "designator": des, "layer": layer, "layer_label": _sel_layer_label(snap, layer),
+                        "x_mm": x_mm, "y_mm": y_mm, "pads": [], "nets": [], "net": "",
+                    }, des, [])
+
+            elif type_l in ("pad", "componentpad", "component_pad"):
+                comp = None
+                pad = None
+                if pid in comp_pad_map:
+                    comp, pad = comp_pad_map[pid]
+                elif pid in free_pad_map:
+                    pad = free_pad_map[pid]
+                if comp is None and pad is None:
+                    parent_id = next((cid for cid in comp_ids_desc if pid.startswith(cid)), "")
+                    comp = comps_by_id.get(parent_id) if parent_id else None
+                    if comp is not None:
+                        pad = next((p for p in (comp.get("pads") or []) if str(p.get("id")) == pid), None)
+                des = str(comp.get("designator")) if comp else str(raw_item.get("designator") or "")
+                number = str((pad or {}).get("number") or raw_item.get("padNumber") or raw_item.get("number") or "")
+                net = str((pad or {}).get("net") or raw_item.get("net") or "")
+                layer = (pad or {}).get("layer") or raw_item.get("layer") or (comp or {}).get("layer")
+                if pad is not None:
+                    x_mm, y_mm = _sel_mm(pad.get("x")), _sel_mm(pad.get("y"))
+                else:
+                    x_mm, y_mm = _sel_raw_xy(raw_item, origin, ("x", "cx"), ("y", "cy"))
+                title = f"焊盘 {des or ''}{'-' + number if number else ''}".strip()
+                comp_text = _sel_comp_value_text(comp) if comp else ""
+                summary = f"{title}（网络 {net or '未连接'}"
+                if comp_text:
+                    summary += f"，所属 {des} {comp_text}"
+                if _sel_layer_label(snap, layer):
+                    summary += f"，{_sel_layer_label(snap, layer)}"
+                summary += "）"
+                add_item({
+                    "kind": "pad", "kind_label": "焊盘", "primitive_id": pid, "primitive_type": prim_type,
+                    "label": title, "summary": summary, "designator": des, "pad_number": number,
+                    "net": net, "nets": [net] if net else [], "layer": layer,
+                    "layer_label": _sel_layer_label(snap, layer), "x_mm": x_mm, "y_mm": y_mm,
+                    "component_value": str((comp or {}).get("value") or ""),
+                    "component_footprint": str((comp or {}).get("footprint") or ""),
+                }, des, [net] if net else [])
+
+            elif type_l in ("line", "track", "wire"):
+                track = tracks_by_id.get(pid)
+                if track is not None:
+                    net = str(track.get("net") or "")
+                    layer = track.get("layer")
+                    x1_mm, y1_mm = _sel_mm(track.get("x1")), _sel_mm(track.get("y1"))
+                    x2_mm, y2_mm = _sel_mm(track.get("x2")), _sel_mm(track.get("y2"))
+                    width_val = track.get("width_mm") if track.get("width_mm") is not None else _sel_mm(track.get("width"))
+                    length_val = track.get("length_mm")
+                    if length_val is None and None not in (x1_mm, y1_mm, x2_mm, y2_mm):
+                        length_val = round(math.hypot(x2_mm - x1_mm, y2_mm - y1_mm), 3)
+                    label = f"走线 {pid}"
+                    summary = f"走线 {pid}（网络 {net or '未连接'}，{_sel_layer_label(snap, layer) or '—'}"
+                    if length_val is not None:
+                        summary += f"，长 {length_val}mm"
+                    if width_val is not None:
+                        summary += f"，线宽 {width_val}mm"
+                    summary += "）"
+                    add_item({
+                        "kind": "track", "kind_label": "走线", "primitive_id": pid, "primitive_type": prim_type,
+                        "label": label, "summary": summary, "net": net, "nets": [net] if net else [],
+                        "layer": layer, "layer_label": _sel_layer_label(snap, layer),
+                        "width_mm": width_val, "length_mm": length_val,
+                        "x1_mm": x1_mm, "y1_mm": y1_mm, "x2_mm": x2_mm, "y2_mm": y2_mm,
+                    }, "", [net] if net else [])
+                else:
+                    net = str(raw_item.get("net") or "")
+                    layer = raw_item.get("layer")
+                    x1_mm, y1_mm = _sel_raw_xy(raw_item, origin, ("x1", "startX", "x"), ("y1", "startY", "y"))
+                    x2_mm, y2_mm = _sel_raw_xy(raw_item, origin, ("x2", "endX"), ("y2", "endY"))
+                    width_val = _sel_mm(raw_item.get("lineWidth") if raw_item.get("lineWidth") is not None else raw_item.get("width"))
+                    label = f"走线 {pid}"
+                    add_item({
+                        "kind": "track", "kind_label": "走线", "primitive_id": pid, "primitive_type": prim_type,
+                        "label": label, "summary": f"走线 {pid}（网络 {net or '未连接'}，{_sel_layer_label(snap, layer) or '—'}；当前快照中未找到，可同步板图）",
+                        "net": net, "nets": [net] if net else [], "layer": layer,
+                        "layer_label": _sel_layer_label(snap, layer), "width_mm": width_val, "length_mm": None,
+                        "x1_mm": x1_mm, "y1_mm": y1_mm, "x2_mm": x2_mm, "y2_mm": y2_mm,
+                    }, "", [net] if net else [])
+
+            elif type_l in ("via", "pcbvia"):
+                via = vias_by_id.get(pid)
+                if via is not None:
+                    net = str(via.get("net") or "")
+                    x_mm, y_mm = _sel_mm(via.get("x")), _sel_mm(via.get("y"))
+                    dia = via.get("diameter_mm") if via.get("diameter_mm") is not None else _sel_mm(via.get("diameter"))
+                    hole = via.get("hole_mm") if via.get("hole_mm") is not None else (via.get("drill_mm") if via.get("drill_mm") is not None else _sel_mm(via.get("hole") if via.get("hole") is not None else via.get("drill")))
+                    label = f"过孔 {pid}"
+                    summary = f"过孔 {pid}（网络 {net or '未连接'}"
+                    if x_mm is not None and y_mm is not None:
+                        summary += f"，坐标 ({x_mm}, {y_mm}) mm"
+                    if dia is not None:
+                        summary += f"，外径 {dia}mm"
+                    if hole is not None:
+                        summary += f"，孔径 {hole}mm"
+                    summary += "）"
+                    add_item({
+                        "kind": "via", "kind_label": "过孔", "primitive_id": pid, "primitive_type": prim_type,
+                        "label": label, "summary": summary, "net": net, "nets": [net] if net else [],
+                        "layer_label": "过孔（贯穿）", "x_mm": x_mm, "y_mm": y_mm,
+                        "diameter_mm": dia, "hole_mm": hole,
+                    }, "", [net] if net else [])
+                else:
+                    net = str(raw_item.get("net") or "")
+                    x_mm, y_mm = _sel_raw_xy(raw_item, origin, ("x", "cx"), ("y", "cy"))
+                    dia = _sel_mm(raw_item.get("diameter") or raw_item.get("outerDiameter"))
+                    hole = _sel_mm(raw_item.get("holeDiameter") or raw_item.get("hole") or raw_item.get("innerDiameter"))
+                    label = f"过孔 {pid}"
+                    add_item({
+                        "kind": "via", "kind_label": "过孔", "primitive_id": pid, "primitive_type": prim_type,
+                        "label": label, "summary": f"过孔 {pid}（网络 {net or '未连接'}；当前快照中未找到，可同步板图）",
+                        "net": net, "nets": [net] if net else [], "layer_label": "过孔（贯穿）",
+                        "x_mm": x_mm, "y_mm": y_mm, "diameter_mm": dia, "hole_mm": hole,
+                    }, "", [net] if net else [])
+
+            elif any(k in type_l for k in ("pour", "fill", "poured", "region")):
+                pour = pours_by_id.get(pid)
+                fill_obj = None
+                if pour is None and pid in fill_map:
+                    pour, fill_obj = fill_map[pid]
+                if pour is not None:
+                    pour_id = str(pour.get("id") or "")
+                    net = str(pour.get("net") or "")
+                    layer = pour.get("layer")
+                    fill_count = int(pour.get("fill_count") or len(pour.get("fills") or []))
+                    area = pour.get("area_mm2")
+                    is_fill = fill_obj is not None or pid != pour_id
+                    label = f"铜皮 {pid}" if is_fill else f"铺铜 {pour_id}"
+                    if is_fill and pour_id:
+                        label += f" · 属于铺铜 {pour_id}"
+                    summary = f"{label}（网络 {net or '未连接'}，{_sel_layer_label(snap, layer) or '—'}"
+                    if fill_count:
+                        summary += f"，共 {fill_count} 块铜皮"
+                    if area is not None:
+                        summary += f"，面积 {area}mm²"
+                    summary += "）"
+                    add_item({
+                        "kind": "pour", "kind_label": "铺铜", "primitive_id": pid, "primitive_type": prim_type,
+                        "label": label, "summary": summary, "net": net, "nets": [net] if net else [],
+                        "layer": layer, "layer_label": _sel_layer_label(snap, layer),
+                        "pour_id": pour_id, "fill_count": fill_count, "area_mm2": area,
+                    }, "", [net] if net else [])
+                else:
+                    net = str(raw_item.get("net") or "")
+                    layer = raw_item.get("layer")
+                    label = f"铺铜 {pid}"
+                    add_item({
+                        "kind": "pour", "kind_label": "铺铜", "primitive_id": pid, "primitive_type": prim_type,
+                        "label": label, "summary": f"铺铜 {pid}（网络 {net or '未连接'}，{_sel_layer_label(snap, layer) or '—'}；当前快照中未找到，可同步板图）",
+                        "net": net, "nets": [net] if net else [], "layer": layer,
+                        "layer_label": _sel_layer_label(snap, layer),
+                    }, "", [net] if net else [])
+
+            else:
+                net = str(raw_item.get("net") or "")
+                layer = raw_item.get("layer")
+                x_mm, y_mm = _sel_raw_xy(raw_item, origin, ("x", "cx", "startX"), ("y", "cy", "startY"))
+                label = f"{prim_type} {pid}"
+                summary = f"图元 {label}" + (f"（网络 {net}" if net else "（") + (f"，{_sel_layer_label(snap, layer)}" if layer is not None else "") + "）"
+                add_item({
+                    "kind": "other", "kind_label": "图元", "primitive_id": pid, "primitive_type": prim_type,
+                    "label": label, "summary": summary, "net": net, "nets": [net] if net else [],
+                    "layer": layer, "layer_label": _sel_layer_label(snap, layer), "x_mm": x_mm, "y_mm": y_mm,
+                }, "", [net] if net else [])
+
+    shared_des = designators[0] if len(designators) == 1 else None
+    fp_payload = {
+        "available": available, "reason": reason, "active_document_type": doc_type,
+        "active_document_uuid": active_doc_uuid, "pcb_uuid": pcb_uuid, "items": items,
+    }
+    fingerprint = hashlib.sha1(json.dumps(fp_payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+    summary = "；".join(str(it.get("summary") or "") for it in items[:4])
+    if len(items) > 4:
+        summary += f"；…共 {len(items)} 个选中对象"
+    if not available:
+        summary = "当前嘉立创活动 PCB 与工作台快照不一致，请先同步板图" if reason == "pcb_mismatch" else "当前活动文档不是 PCB"
+    elif not items:
+        summary = ""
+    return {
+        "connected": True,
+        "available": available,
+        "reason": reason,
+        "active_document_type": doc_type,
+        "active_document_uuid": active_doc_uuid,
+        "pcb_uuid": pcb_uuid,
+        "pcb_name": pcb_name,
+        "items": items,
+        "count": len(items),
+        "summary": summary,
+        "nets": nets,
+        "designators": designators,
+        "selected_component": shared_des,
+        "fingerprint": fingerprint,
+        "ts": time.time(),
+    }
+
+
 class JlcBridge:
     def __init__(self, exe_path: str = "", project_dirs: list[str] | None = None):
         self.configured_exe = exe_path or ""
@@ -152,10 +518,19 @@ class JlcBridge:
         except Exception:
             pass
 
-    def _run(self, args: list[str], timeout: float = 25.0) -> subprocess.CompletedProcess:
+    def _run(self, args: list[str], timeout: float = 25.0, busy_timeout: float | None = None) -> subprocess.CompletedProcess:
         # 状态轮询与点击「连接嘉立创」可能同时触发 CLI，串行化避免多个 lceda-pro 命令行实例互相争用
-        with self._cli_lock:
+        if busy_timeout is None:
+            with self._cli_lock:
+                return self._run_inner(args, timeout=timeout)
+        # 高频只读轮询（实时选中）不排队：CLI 正忙时直接让出，避免阻塞同步 / 改板等主操作
+        acquired = self._cli_lock.acquire(timeout=max(0.0, float(busy_timeout)))
+        if not acquired:
+            raise JlcError("嘉立创 EDA 正在执行其他操作，实时选中轮询已跳过。", "BUSY")
+        try:
             return self._run_inner(args, timeout=timeout)
+        finally:
+            self._cli_lock.release()
 
     def _run_inner(self, args: list[str], timeout: float = 25.0) -> subprocess.CompletedProcess:
         exe = self.resolve_exe()
@@ -244,8 +619,8 @@ class JlcBridge:
                 pass
         return subprocess.CompletedProcess(cmd, returncode, "".join(out_chunks), "".join(err_chunks))
 
-    def _call(self, args: list[str], timeout: float = 25.0) -> Any:
-        proc = self._run(args, timeout=timeout)
+    def _call(self, args: list[str], timeout: float = 25.0, busy_timeout: float | None = None) -> Any:
+        proc = self._run(args, timeout=timeout, busy_timeout=busy_timeout)
         stdout = proc.stdout or ""
         try:
             payload = _decode_json(stdout)
@@ -329,14 +704,15 @@ class JlcBridge:
         p.write_text(code, encoding="utf-8")
         return p
 
-    def invoke(self, session_id: str, code: str, *, timeout_ms: int = 45000, timeout: float | None = None) -> Any:
+    def invoke(self, session_id: str, code: str, *, timeout_ms: int = 45000, timeout: float | None = None,
+               busy_timeout: float | None = None) -> Any:
         if not session_id:
             raise JlcError("尚未连接嘉立创 EDA 会话", "NO_SESSION")
         tmp = self._write_tmp_js(code)
         try:
             proc_timeout = timeout if timeout is not None else max(20.0, timeout_ms / 1000.0 + 15.0)
             args = ["invoke", "--session", session_id, "--code-file", str(tmp), "--timeout", str(int(timeout_ms))]
-            val = self._call(args, timeout=proc_timeout)
+            val = self._call(args, timeout=proc_timeout, busy_timeout=busy_timeout)
             return val
         finally:
             try:
@@ -366,6 +742,14 @@ class JlcBridge:
             project_path=(session or {}).get("path") or "",
         )
         return snap
+
+    def get_selection(self, session_id: str, *, busy_timeout: float | None = 0.05) -> dict[str, Any]:
+        """只读读取嘉立创 EDA 当前活动文档与 PCB 选中对象（不切换标签页）。"""
+        code = LIVE_SELECTION_JS_PATH.read_text(encoding="utf-8")
+        raw = self.invoke(session_id, code, timeout_ms=8000, timeout=14.0, busy_timeout=busy_timeout)
+        if not isinstance(raw, dict):
+            raise JlcError("实时选中数据格式异常", "BAD_SELECTION")
+        return raw
 
     def list_docs(self, session_id: str) -> dict[str, Any]:
         """读取当前工程的全部 PCB 与原理图/图页清单（只读）。"""
@@ -428,6 +812,16 @@ const net = {json.dumps(net, ensure_ascii=False)};
 try {{ await eda.pcb_Net.unhighlightAllNets(); }} catch (e) {{}}
 const ok = await eda.pcb_Net.highlightNet(net);
 return {{highlighted: ok !== false, net}};
+"""
+        return self.invoke(session_id, code, timeout_ms=30000)
+
+    def select_primitive(self, session_id: str, primitive_id: str) -> dict[str, Any]:
+        code = f"""
+const pid = {json.dumps(str(primitive_id), ensure_ascii=False)};
+try {{ await eda.pcb_SelectControl.clearSelected(); }} catch (e) {{}}
+const ok = await eda.pcb_SelectControl.doSelectPrimitives([pid]);
+try {{ await eda.dmt_EditorControl.zoomToSelectedPrimitives(); }} catch (e) {{}}
+return {{selected: ok !== false, primitiveId: pid}};
 """
         return self.invoke(session_id, code, timeout_ms=30000)
 
