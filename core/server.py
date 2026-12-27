@@ -209,6 +209,10 @@ class AppContext:
         self._load_changes()
         self.ai_history: dict[str, dict[str, Any]] = {}
         self._load_ai_history()
+        # 工程文档清单缓存（嘉立创 list_docs 每次约 2~3 秒；按会话 + 工程身份缓存原始列表，切换 PCB 时只重算当前板）
+        self._live_docs_raw: dict[str, Any] | None = None
+        self._live_docs_key = ""
+        self._live_docs_ts = 0.0
         self.inventory = InventoryService()
         self._load_initial_board()
         self._auto_attach()
@@ -473,24 +477,40 @@ class AppContext:
         return re.sub(r"[^A-Za-z0-9_.:-]", "_", raw)[:160]
 
     def project_key(self, snapshot: dict[str, Any] | None = None) -> str:
-        """为当前板图/工程生成稳定的上下文键，不同嘉立创工程互不串上下文。"""
+        """为当前工程生成稳定的上下文键：同一工程的多块 PCB 共用同一份 AI 上下文。"""
         snap = snapshot if snapshot is not None else self.snapshot
         snap = snap or {}
         if snap.get("source") == "demo" or snap.get("is_demo"):
             return "demo"
-        uuid = str(snap.get("pcb_uuid") or "").strip()
-        if uuid:
-            return ("pcb:" + uuid)[:160]
+        project_uuid = str(snap.get("project_uuid") or "").strip()
+        if project_uuid:
+            return ("project:" + project_uuid)[:160]
         path = str(snap.get("project_path") or "").strip()
         if path:
             digest = hashlib.sha1(os.path.normcase(os.path.abspath(path)).encode("utf-8")).hexdigest()[:20]
             return f"path:{digest}"
+        uuid = str(snap.get("pcb_uuid") or "").strip()
+        if uuid:
+            return ("pcb:" + uuid)[:160]
         title = str(snap.get("title") or "").strip().casefold()
         board = str(snap.get("board") or "").strip().casefold()
         if title or board:
             digest = hashlib.sha1(f"{title}::{board}".encode("utf-8")).hexdigest()[:20]
             return f"name:{digest}"
         return "default"
+
+    def _legacy_project_keys_locked(self) -> list[str]:
+        """旧版本按单块 PCB 存对话（pcb:<uuid>）；升级为工程级上下文后用于迁移当前工程的旧记录。"""
+        snap = self.snapshot or {}
+        keys: list[str] = []
+        pcb_uuid = str(snap.get("pcb_uuid") or "").strip()
+        if pcb_uuid:
+            keys.append(("pcb:" + pcb_uuid)[:160])
+        path = str(snap.get("project_path") or "").strip()
+        if path:
+            digest = hashlib.sha1(os.path.normcase(os.path.abspath(path)).encode("utf-8")).hexdigest()[:20]
+            keys.append(f"path:{digest}")
+        return [k for k in keys if k and k != self.project_key()]
 
     def _load_ai_history(self) -> None:
         self.ai_history = {}
@@ -594,8 +614,21 @@ class AppContext:
 
     def get_ai_history(self, project_key: Any = None) -> dict[str, Any]:
         key = self._normalize_project_key(project_key) or self.project_key()
+        migrated = False
         with self.lock:
-            rec = copy.deepcopy(self.ai_history.get(key) or {})
+            rec = self.ai_history.get(key)
+            if not rec and key == self.project_key():
+                for legacy in self._legacy_project_keys_locked():
+                    cand = self.ai_history.get(legacy)
+                    msgs = cand.get("messages") if isinstance(cand, dict) else None
+                    if isinstance(msgs, list) and msgs:
+                        rec = copy.deepcopy(cand)
+                        self.ai_history[key] = rec
+                        migrated = True
+                        break
+            rec = copy.deepcopy(rec or {})
+        if migrated:
+            self._save_ai_history()
         return {
             "project_key": key,
             "messages": rec.get("messages") if isinstance(rec.get("messages"), list) else [],
@@ -817,12 +850,20 @@ class AppContext:
             "note": "" if all_sheets else "当前工程里没有找到原理图（可能只包含 PCB）。",
         }
 
-    def project_docs(self) -> dict[str, Any]:
-        snap: dict[str, Any] = {}
-        attached: dict[str, Any] | None = None
+    @staticmethod
+    def _live_docs_cache_key(attached: dict[str, Any] | None, snap: dict[str, Any]) -> str:
+        sid = str((attached or {}).get("session_id") or "")
+        return f"{sid}|{snap.get('project_uuid') or ''}|{snap.get('title') or ''}"
+
+    def project_docs(self, force: bool = False) -> dict[str, Any]:
         with self.lock:
             snap = dict(self.snapshot or {})
             attached = dict(self.attached_session) if self.attached_session else None
+            cache_key = self._live_docs_cache_key(attached, snap) if attached else ""
+            cached_raw = None
+            if attached and self._live_docs_raw is not None and self._live_docs_key == cache_key:
+                if (time.time() - self._live_docs_ts) < 120.0:
+                    cached_raw = self._live_docs_raw
         if snap.get("source") == "local" and snap.get("project_path"):
             try:
                 docs = list_local_documents(snap["project_path"])
@@ -839,13 +880,22 @@ class AppContext:
                     "note": f"读取工程文档清单失败：{ex.message}",
                 }
         if attached and attached.get("session_id"):
+            if cached_raw is not None:
+                return self._normalize_live_docs(cached_raw, snap)
             try:
-                alive, _exe, _err = self._alive_sessions()
-                current = next((s for s in alive if s["session_id"] == attached["session_id"]), None)
-                if current:
+                if force:
+                    alive, _exe, _err = self._alive_sessions()
+                    current = next((s for s in alive if s["session_id"] == attached["session_id"]), None)
+                    if current:
+                        with self.lock:
+                            self.attached_session = current
+                        attached = current
+                raw = self.bridge.list_docs(attached["session_id"])
+                if isinstance(raw, dict):
                     with self.lock:
-                        self.attached_session = current
-                    raw = self.bridge.list_docs(current["session_id"])
+                        self._live_docs_raw = copy.deepcopy(raw)
+                        self._live_docs_key = cache_key
+                        self._live_docs_ts = time.time()
                     return self._normalize_live_docs(raw, snap)
             except Exception as ex:
                 return {
@@ -866,9 +916,50 @@ class AppContext:
         return {
             "ok": True, "format": "cached", "source": str(snap.get("source") or ""),
             "project_name": snap.get("title") or "", "project_uuid": snap.get("project_uuid") or "",
-            "file_path": str(snap.get("project_path") or ""), "pcbs": pcbs, "schematics": [], "sheets": [],
+            "file_path": snap.get("project_path") or "", "pcbs": pcbs, "schematics": [], "sheets": [],
             "current_pcb_uuid": str(snap.get("pcb_uuid") or ""),
             "note": "当前是缓存快照，未连接嘉立创实时会话；连接后可列出工程内全部 PCB 与原理图。" if snap.get("source") == "jlc" else "当前工程没有可列出的文档。",
+        }
+
+    def project_docs_for_ai(self) -> dict[str, Any]:
+        """AI 对话注入用的轻量文档清单：优先用已缓存的工程列表，绝不因嘉立创 CLI 慢而阻塞提问。"""
+        with self.lock:
+            snap = dict(self.snapshot or {})
+            attached = dict(self.attached_session) if self.attached_session else None
+            raw = None
+            if attached and self._live_docs_raw is not None:
+                if self._live_docs_key == self._live_docs_cache_key(attached, snap):
+                    raw = self._live_docs_raw
+        if snap.get("source") == "demo":
+            return {}
+        if snap.get("source") == "local" and snap.get("project_path"):
+            try:
+                return self.project_docs()
+            except Exception:
+                pass
+        if raw is not None:
+            try:
+                return self._normalize_live_docs(raw, snap)
+            except Exception:
+                pass
+        pcbs = []
+        if snap.get("pcb_uuid"):
+            pcbs.append({
+                "uuid": str(snap.get("pcb_uuid")),
+                "name": str(snap.get("pcb_name") or "PCB1"),
+                "title": str(snap.get("pcb_name") or "PCB1"),
+                "board": str(snap.get("board_name") or snap.get("board") or ""),
+            })
+        return {
+            "ok": True,
+            "format": "jlc" if snap.get("source") == "jlc" else "cached",
+            "source": str(snap.get("source") or ""),
+            "project_name": str(snap.get("title") or ""),
+            "project_uuid": str(snap.get("project_uuid") or ""),
+            "pcbs": pcbs,
+            "schematics": [],
+            "sheets": [],
+            "current_pcb_uuid": str(snap.get("pcb_uuid") or ""),
         }
 
     def schematic_page(self, page_uuid: str = "") -> dict[str, Any]:
@@ -934,6 +1025,10 @@ class AppContext:
             payload = self.load_local(str(snap.get("project_path") or ""), pcb_uuid=target)
             return {"ok": True, "board": payload, "docs": self.project_docs()}
         if attached:
+            docs = self.project_docs()
+            known = [str(p.get("uuid") or "") for p in (docs.get("pcbs") or []) if isinstance(p, dict)]
+            if known and target not in known:
+                raise JlcError("当前工程中没有找到这块 PCB 文档（可能已被删除或重命名），请刷新工程版图列表后重试。", "PCB_NOT_FOUND")
             payload = self.sync_board(pcb_uuid=target)
             return {"ok": True, "board": payload, "docs": self.project_docs()}
         raise JlcError("当前是缓存快照，请先连接嘉立创 EDA 后再切换 PCB 文档。", "NO_SESSION")
@@ -3532,7 +3627,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, **self.ctx.board_payload()})
                 return
             if path == "/api/project/docs":
-                self._json(self.ctx.project_docs())
+                qs = urllib.parse.parse_qs(parsed.query or "")
+                fresh = str((qs.get("fresh") or [""])[0]).strip().lower() in ("1", "true", "yes")
+                self._json(self.ctx.project_docs(force=fresh))
                 return
             if path == "/api/schematic":
                 qs = urllib.parse.parse_qs(parsed.query or "")
@@ -3908,6 +4005,7 @@ class Handler(BaseHTTPRequestHandler):
             run_agent_chat(
                 self.ctx.settings, messages, self.ctx.snapshot, self.ctx.execute_tool, sse,
                 live_selection=copy.deepcopy(ctx_state.get("live_selection")),
+                project_docs=self.ctx.project_docs_for_ai(),
             )
         except AiError as ex:
             try:

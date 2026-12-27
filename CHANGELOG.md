@@ -4,6 +4,24 @@
 > 仓库：https://github.com/B612-shelter/PCB_Copilot
 > 本文件按版本持续记录迭代内容，配合 GitHub 提交历史作为连续开发记录。
 
+## 2026-12-27 · v0.3.28 — 工程内多版图切换与工程级 AI 上下文
+
+- **需求背景**：用户希望工作台“不仅感知当前一块版图，而是感知整个工程”：以 `2027Z智能车（鲤鱼跃龙门）` 为例，工程内有多块 PCB，打开工程后「板图」工作区应列出全部版图并支持来回切换；AI 对话上下文也应按工程保留，而不是切一次板图就换一份上下文。
+- **后端：工程级上下文与文档清单缓存（`core/server.py`、`core/ai.py`）**
+  - `project_key()` 改为优先按 `project_uuid` 生成 `project:<uuid>`（本地工程路径回退 `path:<sha1>`，再回退 `pcb:<uuid>`）；同一工程的多块 PCB 共用同一份 AI 对话上下文。旧版按 `pcb:<uuid>` 保存的历史在新键为空时自动迁移当前板旧记录。
+  - `project_docs()` 为嘉立创工程文档清单增加缓存：按 `session_id + project_uuid + title` 作键，TTL 120 秒；`force=True`（`GET /api/project/docs?fresh=1`）时重读 `list_docs` 并刷新缓存；切换板图时复用原始列表，仅按当前快照重算 `current_pcb_uuid`。实测首次读取 1339 ms，缓存后 1–16 ms。
+  - 新增 `project_docs_for_ai()` 轻量版（优先缓存，绝不因嘉立创 CLI 慢而阻塞提问）；`select_pcb()` 校验目标 UUID 属于当前工程（不存在返回 `PCB_NOT_FOUND` 中文提示），实时模式调用 `sync_board(pcb_uuid=target)` 让嘉立创打开目标 PCB，离线模式调用 `load_local(..., pcb_uuid=target)`，返回 `{ok, board, docs}`；`_handle_chat` 把工程文档清单传入 `run_agent_chat`。
+  - `core/ai.py` 新增 `build_project_context(snapshot, project_docs)` 并注入系统提示词：列出工程名、全部 PCB 版图（版图名 + 文档名，标记「当前正在分析的板图」）、原理图 / 图页数量；明确其余版图只列名称不展开数据，AI 不得臆测未展开内容或声称已切换。
+- **前端：工程版图卡片与切换交互（`static/app.js`、`static/app.css`）**
+  - `S.docs` 保存当前工程文档清单；启动、连接嘉立创、同步板图、离线打开、新建工程、断开连接时自动刷新；`syncDocsWithSnapshot()` 在工程切换时丢弃旧清单、同一工程内同步当前板图标记；`applyDocsFromResponse()` 直接采用 `/api/board/select`、`/api/local/open`、`/api/project/new` 返回的文档列表。
+  - 板图工作区顶部新增「工程版图」卡片：展示工程名、`本工程共 N 块版图 · X 个原理图 / Y 个图页`、来源徽标（嘉立创实时 / 离线工程 / 缓存快照）与刷新按钮；下方版图卡片显示版图名 + `PCB 文档 PCBx`，当前块橙色高亮并标「当前」，其余带箭头可点击；切换中目标卡片显示 spinner「切换中」并禁用全部卡片，同时显示「正在切换到「xxx」…」遮罩。
+  - 左侧「当前板图」标题追加 `· 工程 N 块`，项目信息行显示 `当前序号 / 总数`；缓存快照 / 未连接嘉立创时点击其他版图提示先连接；AI 流式回复、正在同步或打开工程期间阻止切换并提示原因；切换成功后自动更新顶栏、统计卡、网络列表、选中状态并刷新嘉立创实时选中。
+  - 样式新增 `.project-docs-card` / `.project-docs-head` / `.project-pcb-grid` / `.pcb-card` / `.docs-refresh-btn` / `.info-doc-pos` 等及 1200px 以下响应式规则。
+- **实测**
+  - 实时接口（当前工程 `2027Z智能车（鲤鱼跃龙门）`）：`GET /api/project/docs` 返回 4 块 PCB（`FOC电机驱动板 / PCB2`、`TC387主板 / PCB4`、`电源板 / PCB3`、`电磁感应 / PCB5`）、4 个原理图 / 5 个图页；`project_key` 为 `project:97c3f57f66f148d1a3b0fbc4729829ce`；AI 工程上下文包含 4 块版图列表、当前标记与原理图统计。
+  - 无头 Chrome 151 端到端（1600×900 与 1366×768）：工程版图卡片正确展示 4 块版图；点击「TC387主板」后遮罩显示切换提示、4 张卡片全部禁用、目标卡片显示「切换中」，成功后顶栏 / 左栏 / 序号变为 `TC387主板 / 2 / 4`；再点击「FOC电机驱动板」恢复 `1 / 4`；切换前后 `project_key` 保持不变；刷新按钮生效；1366×768 下 4 张版图卡片同排显示、无横向溢出，页面控制台 `errors=[]`。
+  - 说明：实测当前工程除 FOC 板外其余 3 块 PCB 均为空白/极简板（同步结果 0 器件 / 0 网络、25.4 × 25.4 mm，无警告），这是项目当前内容；枚举、切换与恢复链路均已走通。测试完成后已切回原 `FOC电机驱动板 / PCB2`，服务重启为 v0.3.28。`APP_VERSION` 升至 `0.3.28`，`README.md`、`CHANGELOG.md` 同步更新并推送 GitHub。
+
 ## 2026-12-27 · v0.3.27 — AI 副驾新增本地离线语音输入（SenseVoice + sherpa-onnx）
 
 - **需求背景**：用户反馈在 AI 副驾打字太费事，希望增加语音输入。要求与本机工作台一致：不额外购买 / 配置语音 API，录音不上传云端，识别后填入 AI 副驾输入框供核对发送。

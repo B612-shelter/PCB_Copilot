@@ -123,12 +123,14 @@
     providers: [],
     settings: null,
     board: { snapshot: null, state: {} },
+    docs: { data: null, loading: false, refreshing: false, error: '', ts: 0, seq: 0 },
     inventory: null,
     jlc: { installed: false, sessions: [], attached_session: null, connected: false, recent_projects: [], version: '', exe_path: '', mcp: null, easyeda_skill: null, allow_ai_writes: true },
     view: 'overview',
     ui: {
       selectionPollBusy: false,
       selectionSig: '',
+      boardSwitchUuid: '',
       changes: { byId: {}, order: [] },
       changeBusy: {},
       mcpBusy: false,
@@ -386,6 +388,7 @@
   function afterSnapshotChange({ fit = false } = {}) {
     const snap = getSnap();
     ensureNetColors(snap);
+    syncDocsWithSnapshot(snap);
     S.board.focusAppliedTs = getState().focus?.ts || 0;
     S.ui.selectedViolationId = null;
     renderAllViews();
@@ -400,6 +403,7 @@
     if (!payload || !payload.snapshot) return;
     S.board.snapshot = payload.snapshot;
     ensureNetColors(S.board.snapshot);
+    syncDocsWithSnapshot(S.board.snapshot);
     S.board.state = { ...S.board.state, ...(payload.state || {}) };
     S.board.focusAppliedTs = payload.state?.focus?.ts || 0;
     S.ui.selectedViolationId = null;
@@ -417,6 +421,89 @@
       if (!data || !data.ok) return;
       applyBoardPayload(data, { fit });
     } catch (e) { /* 静默失败：下一轮轮询/刷新会拿到最新数据 */ }
+  }
+
+
+  // ========================================================================
+  // 工程内多 PCB 文档：列表、刷新与板图切换
+  // ========================================================================
+  function docsPcbs() {
+    const d = S.docs.data;
+    return d && Array.isArray(d.pcbs) ? d.pcbs : [];
+  }
+
+  /** 快照变化后校正文档清单：工程不一致就丢弃；同一工程内则同步“当前板图”标记 */
+  function syncDocsWithSnapshot(snap = getSnap()) {
+    const d = S.docs.data;
+    if (!d) return;
+    if (!snap || snap.source === 'demo') { S.docs.data = null; return; }
+    const dProj = String(d.project_uuid || '');
+    const sProj = String(snap.project_uuid || '');
+    if (dProj && sProj && dProj !== sProj) { S.docs.data = null; return; }
+    const dLocal = d.format === 'local' || d.source === 'local';
+    const sLocal = !!(snap.source === 'local' || snap.offline);
+    if (dLocal !== sLocal) { S.docs.data = null; return; }
+    const cur = String(snap.pcb_uuid || '');
+    if (!cur) return;
+    const pcbs = Array.isArray(d.pcbs) ? d.pcbs : [];
+    if (pcbs.some((p) => String(p.uuid || '') === cur)) d.current_pcb_uuid = cur;
+    else if (d.format === 'jlc' || d.format === 'local') S.docs.data = null;
+  }
+
+  function applyDocsFromResponse(docs) {
+    if (!docs || typeof docs !== 'object') return;
+    S.docs.seq = (S.docs.seq || 0) + 1;
+    S.docs.data = docs;
+    S.docs.error = '';
+    S.docs.loading = false;
+    S.docs.refreshing = false;
+    S.docs.ts = Date.now();
+    syncDocsWithSnapshot();
+    if (S.view === 'board') { renderBoardSide(); renderObserveStage(); }
+  }
+
+  async function refreshProjectDocs({ force = false, quiet = true } = {}) {
+    if (S.ui.boardSwitchUuid) {
+      if (!quiet) toast('正在切换版图，请稍候片刻再刷新。', 'info', 3000);
+      return null;
+    }
+    const snap = getSnap();
+    if (!snap || snap.source === 'demo') {
+      S.docs.data = null; S.docs.error = ''; S.docs.loading = false; S.docs.refreshing = false;
+      if (S.view === 'board') { renderBoardSide(); renderObserveStage(); }
+      return null;
+    }
+    const had = !!S.docs.data;
+    const seq = ++S.docs.seq;
+    S.docs.error = '';
+    if (had) S.docs.refreshing = true; else S.docs.loading = true;
+    if (S.view === 'board') { renderBoardSide(); renderObserveStage(); }
+    try {
+      const data = await apiGet('/api/project/docs' + (force ? '?fresh=1' : ''));
+      if (seq !== S.docs.seq) return null;
+      if (!data || data.ok === false) throw new Error(data?.error?.message || '读取工程文档列表失败');
+      const cur = getSnap() || {};
+      const respProj = String(data.project_uuid || '');
+      const curProj = String(cur.project_uuid || '');
+      if (respProj && curProj && respProj !== curProj) return null;
+      const dataLocal = data.format === 'local' || data.source === 'local';
+      const curLocal = !!(cur.source === 'local' || cur.offline);
+      if (cur.source !== 'demo' && dataLocal !== curLocal) return null;
+      S.docs.data = data;
+      S.docs.ts = Date.now();
+      syncDocsWithSnapshot(cur);
+      return data;
+    } catch (err) {
+      if (seq !== S.docs.seq) return null;
+      S.docs.error = err.message || String(err);
+      if (!quiet) toast('读取工程版图列表失败：' + S.docs.error, 'error', 4600);
+      return null;
+    } finally {
+      if (seq === S.docs.seq) {
+        S.docs.loading = false; S.docs.refreshing = false;
+        if (S.view === 'board') { renderBoardSide(); renderObserveStage(); }
+      }
+    }
   }
 
   // ========================================================================
@@ -964,6 +1051,11 @@
     const syncText = isDemo ? '内置演示数据 · 不来自真实工程' : (isLocal ? `离线解析于 ${fmtTime(snap.synced_at)} · 只读` : (stale ? `缓存于 ${fmtTime(snap.synced_at)} · 等待重新连接` : `同步于 ${fmtTime(snap.synced_at)}`));
     const live = !isDemo && !isLocal && !!getState().connected;
     const netHint = isDemo ? '演示网络' : (isLocal ? '离线只读' : (live ? '点击高亮到 EDA' : '点击高亮'));
+    const docs = S.docs.data;
+    const pcbList = docs && Array.isArray(docs.pcbs) ? docs.pcbs : [];
+    const curPcbUuid = String(snap.pcb_uuid || (docs && docs.current_pcb_uuid) || '');
+    const pcbIdx = pcbList.findIndex((p) => String(p.uuid || '') === curPcbUuid);
+    const docsCount = pcbList.length;
     const tipText = isDemo
       ? '这是合成演示板，仅用于体验 AI 读取整板数据与问答，不会操作任何嘉立创工程。'
       : (isLocal
@@ -979,10 +1071,10 @@
         </button>
       </div>
       <div class="side-block">
-        <div class="side-head"><span class="side-title">当前板图</span><button class="side-action" type="button" data-action="open-projects">${icon('folder')}切换</button></div>
+        <div class="side-head"><span class="side-title">当前板图${docsCount > 1 ? ` · 工程 ${docsCount} 块` : ''}</span><button class="side-action" type="button" data-action="open-projects" title="打开或切换到另一个工程">${icon('folder')}切换</button></div>
         <div class="info-card">
           <div class="info-board">${esc(snap.board || '未命名板图')}</div>
-          <div class="info-proj">${esc(snap.title || '—')} <span class="badge ${isDemo ? 'gray' : (isLocal ? 'teal' : (stale ? 'amber' : 'teal'))}">${src.text}</span></div>
+          <div class="info-proj">${esc(snap.title || '—')} <span class="badge ${isDemo ? 'gray' : (isLocal ? 'teal' : (stale ? 'amber' : 'teal'))}">${src.text}</span>${pcbIdx >= 0 && docsCount > 1 ? `<span class="info-doc-pos" title="当前工程共 ${docsCount} 块 PCB 版图">${pcbIdx + 1} / ${docsCount}</span>` : ''}</div>
           <div class="info-grid">
             <div class="info-cell"><span>板框尺寸</span><b>${w} × ${h} mm</b></div>
             <div class="info-cell"><span>层数</span><b>${stats.layer_count ?? 2} 层板</b></div>
@@ -1180,6 +1272,87 @@
     </section>`;
   }
 
+
+  function projectDocsCardHtml() {
+    const snap = getSnap();
+    if (!snap || snap.source === 'demo') return '';
+    const docs = S.docs.data;
+    const err = S.docs.error || '';
+    const loading = !!S.docs.loading;
+    const refreshing = !!S.docs.refreshing;
+    const spin = '<span class="mini-spin"></span>';
+    if (!docs && loading) {
+      return `<section class="obs-card project-docs-card">
+        <div class="project-docs-loading">${spin}<div><b>正在读取工程内的 PCB 版图…</b><span>从当前工程文档清单中列出全部 PCB，可在这里直接来回切换</span></div></div>
+      </section>`;
+    }
+    if (!docs && err) {
+      return `<section class="obs-card project-docs-card">
+        <div class="project-docs-head">
+          <div class="project-docs-title"><span class="project-docs-ico">${icon('layers')}</span><div class="project-docs-title-main"><b>工程版图</b><small>读取工程文档列表失败</small></div></div>
+          <button class="docs-refresh-btn" type="button" data-action="refresh-project-docs">${icon('refresh')}<span>重试</span></button>
+        </div>
+        <div class="docs-note">${icon('alert')}<span>${esc(err)}</span></div>
+      </section>`;
+    }
+    if (!docs) return '';
+    const pcbs = Array.isArray(docs.pcbs) ? docs.pcbs : [];
+    const schCount = Array.isArray(docs.schematics) ? docs.schematics.length : 0;
+    const sheetCount = Array.isArray(docs.sheets) ? docs.sheets.length : 0;
+    const projectTitle = docs.project_name || snap.title || '当前工程';
+    const curUuid = String(snap.pcb_uuid || docs.current_pcb_uuid || '');
+    const isCached = docs.format === 'cached';
+    const isLocal = docs.format === 'local' || docs.source === 'local';
+    const fmtBadge = isCached ? '缓存快照' : (isLocal ? '离线工程' : '嘉立创实时');
+    const fmtCls = isCached ? 'gray' : (isLocal ? 'teal' : 'copper');
+    const summary = `${pcbs.length} 块版图${schCount ? ` · ${schCount} 个原理图 / ${sheetCount} 个图页` : ''}`;
+    const busySwitch = !!S.ui.boardSwitchUuid;
+    const disabledAll = busySwitch || !!S.ui.syncing || !!S.ui.projectOpening || !!S.ui.streaming;
+    let tiles = '';
+    if (pcbs.length) {
+      tiles = pcbs.map((p) => {
+        const uuid = String(p.uuid || '');
+        const active = !!uuid && uuid === curUuid;
+        const switching = busySwitch && S.ui.boardSwitchUuid === uuid;
+        const name = p.board || p.name || p.title || '未命名版图';
+        const docName = p.name || p.title || '';
+        const meta = docName && docName !== name ? `PCB 文档 ${docName}` : (p.file || 'PCB 文档');
+        const disabled = active || disabledAll || isCached || (!isLocal && !S.jlc.connected);
+        let tip = active ? '当前正在查看的版图' : (isCached ? '连接嘉立创 EDA 后才能切换工程内其他版图' : '点击切换到这块 PCB 版图');
+        if (S.ui.streaming && !active) tip = 'AI 正在回复，本轮结束后可切换';
+        if (switching) tip = '正在打开并同步目标版图…';
+        const right = active
+          ? '<span class="pcb-card-badge now">当前</span>'
+          : (switching
+            ? `<span class="pcb-card-badge busy">${spin}切换中</span>`
+            : `<span class="pcb-card-arrow">${icon('arrow-right')}</span>`);
+        return `<button type="button" class="pcb-card ${active ? 'active' : ''} ${switching ? 'switching' : ''}" data-action="select-pcb" data-pcb-uuid="${esc(uuid)}" ${disabled ? 'disabled' : ''} title="${esc(tip)}">
+          <span class="pcb-card-top"><span class="pcb-card-name">${esc(name)}</span>${right}</span>
+          <span class="pcb-card-meta">${esc(meta)}</span>
+        </button>`;
+      }).join('');
+    } else {
+      tiles = `<div class="docs-empty">${esc(docs.note || '当前工程里没有可列出的 PCB 版图。')}</div>`;
+    }
+    return `<section class="obs-card project-docs-card">
+      <div class="project-docs-head">
+        <div class="project-docs-title">
+          <span class="project-docs-ico">${icon('layers')}</span>
+          <div class="project-docs-title-main">
+            <b>${esc(projectTitle)}</b>
+            <small>工程版图 · 本工程共 ${esc(summary)}</small>
+          </div>
+        </div>
+        <div class="project-docs-side">
+          <span class="badge ${fmtCls}">${fmtBadge}</span>
+          <button class="docs-refresh-btn ${refreshing ? 'busy' : ''}" type="button" data-action="refresh-project-docs" ${refreshing ? 'disabled' : ''} title="重新读取工程内的 PCB 版图列表">${refreshing ? spin : icon('refresh')}<span>${refreshing ? '刷新中' : '刷新'}</span></button>
+        </div>
+      </div>
+      <div class="project-pcb-grid">${tiles}</div>
+      ${docs.note ? `<div class="docs-note ${isCached ? '' : 'soft'}">${icon('info')}<span>${esc(docs.note)}</span></div>` : ''}
+    </section>`;
+  }
+
   function renderObserveStage() {
     const root = $('#boardObserve');
     if (!root) return;
@@ -1187,6 +1360,7 @@
     if (!snap) { root.innerHTML = ''; return; }
     const state = getState();
     root.innerHTML = `<div class="observe-wrap">
+      ${projectDocsCardHtml()}
       ${observeSelectionCardHtml(snap, state)}
       ${observeSummaryCardHtml(snap, state)}
     </div>`;
@@ -3023,6 +3197,7 @@ function constraintState() {
         renderAiChrome();
         setTimeout(() => pollJlcSelection(true), 220);
       }
+      refreshProjectDocs({ quiet: true }).catch(() => {});
     }
   }
 
@@ -3051,6 +3226,7 @@ function constraintState() {
     } finally {
       S.ui.mcpBusy = false;
       S.ui.selectionSig = '';
+      S.docs.data = null; S.docs.error = ''; S.docs.seq += 1; S.docs.loading = false; S.docs.refreshing = false;
       if (getSnap()) {
         S.board.state = { ...S.board.state, connected: false, attached_session: null, live_selection: null, selected_component: null, highlighted_net: null };
         renderBoardSide();
@@ -3061,6 +3237,7 @@ function constraintState() {
       if (S.view === 'connect') renderConnect();
       renderOverview();
       refreshJlc().catch(() => {});
+      refreshProjectDocs({ quiet: true }).catch(() => {});
     }
   }
 
@@ -3233,6 +3410,7 @@ function constraintState() {
       S.ui.netQuery = '';
       S.ui.selectionSig = '';
       afterSnapshotChange({ fit: true });
+      if (!S.docs.data) refreshProjectDocs({ quiet: true }).catch(() => {});
       setTimeout(() => pollJlcSelection(false), 320);
       const st = res.board.snapshot.stats || {};
       toast(`已同步「${res.board.snapshot.board}」：${st.components ?? 0} 个器件 / ${st.nets ?? 0} 个网络${Number(st.drc_issues || 0) > 0 ? ` · DRC ${st.drc_issues} 项` : ''}`, 'success', 4200);
@@ -3250,6 +3428,60 @@ function constraintState() {
   }
 
   
+
+  async function selectProjectPcb(pcbUuid) {
+    pcbUuid = String(pcbUuid || '').trim();
+    if (!pcbUuid) return false;
+    const snap = getSnap();
+    const docs = S.docs.data || {};
+    if (!snap) return false;
+    const curUuid = String(snap.pcb_uuid || docs.current_pcb_uuid || '');
+    if (pcbUuid === curUuid) return false;
+    if (S.ui.boardSwitchUuid) return false;
+    if (S.ui.syncing || S.ui.projectOpening) { toast('正在同步或打开工程，请稍候再切换版图。', 'info', 3200); return false; }
+    if (S.ui.streaming) { toast('AI 副驾正在回复，请等本轮回答结束再切换版图。', 'warn', 3800); return false; }
+    const isLocal = isLocalSnapshot(snap);
+    if (docs.format === 'cached' || (!isLocal && !(S.jlc && S.jlc.connected))) {
+      toast('当前是缓存快照，请先在连接中心连接嘉立创 EDA，再切换工程内其他版图。', 'warn', 4600);
+      return false;
+    }
+    const pcbs = Array.isArray(docs.pcbs) ? docs.pcbs : [];
+    const target = pcbs.find((p) => String(p.uuid || '') === pcbUuid);
+    if (!target) { toast('工程文档列表里没有找到这块 PCB，请点右上角「刷新」重新读取。', 'warn', 4400); return false; }
+    const targetName = target.board || target.name || target.title || '目标版图';
+    S.ui.boardSwitchUuid = pcbUuid;
+    S.ui.selectionSig = '';
+    showStageLoading(true, `正在切换到「${targetName}」…`, isLocal ? '读取本地工程中的目标 PCB 数据（只读）' : '在嘉立创 EDA 中打开对应 PCB，并同步器件、网络、走线、过孔与铺铜数据');
+    if (S.view === 'board') { renderBoardSide(); renderObserveStage(); }
+    try {
+      const res = await apiPost('/api/board/select', { pcb_uuid: pcbUuid });
+      if (!res || res.ok === false) throw new Error((res && res.error && res.error.message) || '切换版图失败');
+      if (res.jlc) S.jlc = { ...S.jlc, ...res.jlc };
+      S.board.snapshot = res.board.snapshot;
+      ensureNetColors(S.board.snapshot);
+      S.board.state = { ...S.board.state, ...(res.board.state || {}) };
+      if (res.docs) applyDocsFromResponse(res.docs);
+      S.ui.netQuery = '';
+      S.ui.selectionSig = '';
+      S.ui.selectedViolationId = null;
+      syncDocsWithSnapshot(S.board.snapshot);
+      afterSnapshotChange({ fit: true });
+      setTimeout(() => pollJlcSelection(true), 280);
+      const st = res.board.snapshot.stats || {};
+      toast(`已切换到版图「${res.board.snapshot.board || targetName}」：${st.components ?? 0} 个器件 / ${st.nets ?? 0} 个网络`, 'success', 4400);
+      if (res.board.warning) toast(res.board.warning, 'warn', 5200);
+      return true;
+    } catch (err) {
+      toast('切换版图失败：' + (err.message || String(err)), 'error', 5800);
+      return false;
+    } finally {
+      S.ui.boardSwitchUuid = '';
+      showStageLoading(false);
+      if (S.view === 'board') { renderBoardSide(); renderObserveStage(); renderAiChrome(); }
+      updateTopbar();
+    }
+  }
+
   async function launchJlc(el) {
     if (S.ui.launching) return;
     S.ui.launching = true;
@@ -3332,11 +3564,14 @@ function constraintState() {
       if (!res || !res.ok) throw new Error(res?.error?.message || '离线读取工程失败');
       closeModal();
       S.board.snapshot = res.board.snapshot;
+      ensureNetColors(S.board.snapshot);
       S.board.state = { ...S.board.state, ...res.board.state };
       if (res.jlc) S.jlc = { ...S.jlc, ...res.jlc, connected: false, attached_session: null };
+      if (res.docs) applyDocsFromResponse(res.docs);
       S.ui.netQuery = '';
       S.ui.selectionSig = '';
       afterSnapshotChange({ fit: true });
+      if (!S.docs.data) refreshProjectDocs({ quiet: true }).catch(() => {});
       const snap = res.board.snapshot || {};
       const st = snap.stats || {};
       const fmt = String(snap.local_format || '').toUpperCase() || '本地工程';
@@ -3923,6 +4158,8 @@ function constraintState() {
         applyBoardPayload(res.board, { fit: true });
       }
       if (!res.board?.snapshot) await refreshBoardFromServer({ fit: true });
+      if (res.docs) applyDocsFromResponse(res.docs);
+      else refreshProjectDocs({ quiet: true }).catch(() => {});
       const createdName = res.name || np.name;
       const localDir = res.local_dir ? `；本地目录：${res.local_dir}` : '';
       toast(`已新建工程「${createdName}」：嘉立创工程已打开，本地目录已创建${localDir}`, 'success', 6800);
@@ -5329,6 +5566,8 @@ function constraintState() {
       case 'sync-board': syncBoard({ from: 'button', goBoard: true }); break;
       case 'refresh-jlc': refreshJlc({ toastOnDone: true }); break;
       case 'open-projects': openProjectPicker(); break;
+      case 'select-pcb': await selectProjectPcb(el.dataset.pcbUuid || ''); break;
+      case 'refresh-project-docs': await refreshProjectDocs({ force: true, quiet: false }); break;
       case 'new-project': openNewProjectModal(); break;
       case 'open-settings-ai': openSettings('ai'); break;
       case 'refresh-balance': refreshBalance(true); break;
@@ -5761,6 +6000,7 @@ function constraintState() {
       }
       // 首次进入：如果 URL 没有 hash 且没有历史记忆，优先总览；其余情况沿用记忆
       setView(initView, { save: false });
+      refreshProjectDocs({ quiet: true }).catch(() => {});
       refreshBalance();
       setInterval(() => { refreshBalance(); }, 300000);
       refreshVoiceStatus().catch(() => {});

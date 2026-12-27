@@ -664,6 +664,38 @@ def build_board_context(snapshot: dict[str, Any], max_chars: int = 15000) -> str
     return text
 
 
+
+def build_project_context(snapshot: dict[str, Any], project_docs: dict[str, Any] | None = None) -> str:
+    """把“当前工程有哪些 PCB 版图”注入 AI，避免 AI 只看到一块板而不知道整个工程。"""
+    snap = snapshot or {}
+    docs = project_docs if isinstance(project_docs, dict) else {}
+    title = str(docs.get("project_name") or snap.get("title") or "").strip()
+    pcbs = [p for p in (docs.get("pcbs") or []) if isinstance(p, dict)]
+    cur_uuid = str(snap.get("pcb_uuid") or docs.get("current_pcb_uuid") or "")
+    cur_name = str(snap.get("board") or snap.get("board_name") or snap.get("pcb_name") or "当前板图")
+    lines = ["【当前工程（工程级上下文，由本地工作台注入）】", f"工程: {title or '—'}"]
+    if pcbs:
+        lines.append(f"工程内 PCB 版图: 共 {len(pcbs)} 块")
+        for p in pcbs:
+            uuid = str(p.get("uuid") or "")
+            board = str(p.get("board") or "").strip()
+            doc = str(p.get("name") or p.get("title") or "PCB").strip()
+            label = board if board and board != doc else (doc or "未命名版图")
+            extra = f"（文档 {doc}）" if board and board != doc else ""
+            mark = " ← 当前正在分析的板图" if uuid and uuid == cur_uuid else ""
+            lines.append(f"- {label}{extra}{mark}")
+        if len(pcbs) > 1:
+            lines.append(
+                f"说明: 当前只展开了「{cur_name}」的完整板图数据；其余版图仅列出名称，未读取它们的器件/网络/走线。"
+                "需要分析其他版图时，请让用户在板图工作区的「工程版图」中切换后再提问；不要臆测未展开版图的内容，也不要声称已经切换。"
+            )
+    else:
+        lines.append(f"当前板图: {cur_name}")
+    schematics = [s for s in (docs.get("schematics") or []) if isinstance(s, dict)]
+    if schematics:
+        lines.append(f"工程原理图: {len(schematics)} 个原理图，共 {len(docs.get('sheets') or [])} 个图页")
+    return "\n".join(lines)
+
 def build_selection_context(selection: dict[str, Any] | None) -> str:
     """把嘉立创 EDA 当前选中（器件/焊盘/走线/过孔/铺铜）拼进 AI system prompt。"""
     lines: list[str] = ["【嘉立创 EDA 当前选中（实时同步，最新一次读取）】"]
@@ -1219,6 +1251,7 @@ def run_agent_chat(
     emit: Callable[[dict[str, Any]], None],
     *,
     live_selection: dict[str, Any] | None = None,
+    project_docs: dict[str, Any] | None = None,
 ) -> None:
     """执行一次带工具调用的流式对话。事件通过 emit(dict) 发出。"""
     if not ai_is_configured(settings):
@@ -1253,7 +1286,9 @@ def run_agent_chat(
         + LCSC_SYSTEM_PROMPT
         + "\n\n"
         + skill_block
-        + "\n\n当前板图上下文（由本地工作台实时注入）：\n"
+        + "\n\n当前工程与板图上下文（由本地工作台实时注入）：\n"
+        + build_project_context(snapshot, project_docs)
+        + "\n\n"
         + build_board_context(snapshot)
         + "\n\n"
         + build_selection_context(live_selection)
