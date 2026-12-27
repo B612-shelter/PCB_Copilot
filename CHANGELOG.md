@@ -4,6 +4,27 @@
 > 仓库：https://github.com/B612-shelter/PCB_Copilot
 > 本文件按版本持续记录迭代内容，配合 GitHub 提交历史作为连续开发记录。
 
+## 2026-12-27 · v0.3.29 — 板图三栏可拖拽调整宽度（左栏 / 板图区 / AI 副驾）
+
+- **需求背景**：用户希望「板图」工作区分为左栏、中间板图区、右栏 AI 副驾三块后，左右两边都能拖动分隔位置改变大小，中间板图区自适应；保留「与嘉立创 EDA 并行、辅助加速而非替代」的产品定位。
+- **结构与样式（`static/index.html`、`static/app.css`）**
+  - `#view-board` 左栏 `#boardSide` 与中间 `.board-stage` 之间新增 `#boardSplitLeft`，中间 `.board-stage` 与右栏 `#aiPanel` 之间新增 `#boardSplitRight`；两条均为 7px 宽、贯穿全高的分隔条，带 `role="separator"`、`aria-orientation="vertical"`、`aria-valuemin/max/now`、`tabindex="0"`、居中抓手小条及中文 title「拖动调整左侧面板宽度 / AI 副驾宽度 · 双击恢复默认」。
+  - `.view-board.active` 网格列改为 CSS 变量 `var(--board-side-w) 7px minmax(0, 1fr) 7px var(--board-ai-w)`，默认 252px / 372px；≤1380px 为 232 / 344px，≤1200px 为 208 / 318px，≤1020px 为 `var(--board-side-w) 7px minmax(0, 1fr)` 并隐藏右分隔条与 `.ai-panel`。左栏去除右边框、AI 副驾去除左边框，由分隔条视觉承载；`.board-side` 与 `.ai-panel` 加 `min-width: 0`。
+  - 分隔条默认淡灰竖线 + 半透明抓手；hover / focus-visible / dragging 时竖线变橙色发光、抓手拉长变橙并加外圈；`body.board-split-dragging` 全局 `col-resize` 光标并禁止选中文字。
+- **拖拽交互与持久化（`static/app.js`）**
+  - 新增 `boardSplit` 状态、`boardSplitDefaults()`、`computeBoardSplitLayout()`、`applyBoardSplit()`、`startBoardSplitDrag / onBoardSplitMove / endBoardSplitDrag`、`nudgeBoardSplit()`、`resetBoardSplit()`、`initBoardSplitters()`；在 `bindGlobalEvents()` 初始化，`setView('board')` 与 `requestAnimationFrame` 中应用，窗口 `resize` 时在板图页自动重新夹紧。
+  - Pointer Events 拖拽：`pointerdown` 记录起始宽度、`setPointerCapture`，`pointermove` 按位移更新左栏（向右增大）或 AI 副驾（向左增大）并实时写入 CSS 变量，`pointerup / pointercancel` 收尾；拖拽期间不修改另一侧宽度。支持触屏 / 触控笔（`touch-action: none`）。
+  - 宽度约束：左栏最小 176px，AI 副驾最小 276px，中间板图区最小 `max(320, min(520, 可用宽度 × 30%))`；≤1020px 窄屏左栏最小 160px、中间最小 `max(250, min(可用宽度 × 50%, 420px))`；任何情况下不产生横向溢出。`aria-valuemin/max/now` 随布局同步更新。
+  - 持久化：自定义宽度保存在 `localStorage['pcb_copilot_board_split']`（`{left, right}`，仅保存自定义的一侧）；刷新 / 重开 / 切换工作区后恢复；两侧均恢复默认时移除该键。双击分隔条只还原对应一侧并 toast 提示；聚焦分隔条后 `← / →` 每次微调 16px。
+- **版本**：`core/config.py` 的 `APP_VERSION` 升至 `0.3.29`。
+- **实测（无头 Chrome 151 + CDP 真实鼠标 / 键盘事件，1600×900 / 1366×768 / 1180×800 / 1000×800）**
+  - 1600×900 初始：`#boardSide 252px · splitL 7px · board-stage 886px · splitR 7px · aiPanel 372px`，网格连续无重叠、分隔条贯穿全高（842px）、`overflowX=0`、`viewOverflowX=0`。
+  - 拖左分隔条 +80px：左栏 252 → 332，板图区 886 → 806，AI 保持 372；拖动中 `body.board-split-dragging`、`#boardSplitLeft.dragging`、全局 `cursor=col-resize` 均生效，截图可见橙色分隔线与高亮抓手。再拖右分隔条向左 70px：AI 372 → 442，板图区 806 → 736，左栏保持 332；`localStorage` 记录 `{"left":332,"right":442}`。
+  - 刷新页面后恢复 332 / 442；双击左分隔条恢复 252 并保留 right 442（toast「已恢复左侧面板默认宽度」）；双击右分隔条恢复 372 并移除 `localStorage` 键（toast「已恢复 AI 副驾默认宽度」）。
+  - 边界夹紧：左栏最大 681 / 最小 176，AI 副驾最大 801 / 最小 276，对应板图区最小 457px（30% 屏宽），全程无横向溢出；键盘 `← / →` 每次 16px 生效；切到总览再切回板图布局保持。
+  - 响应式：1366×768 默认 232 / 344 / 板图区 700px，拖动左栏 +40 生效；1180×800 自定义左栏 272 保留、右栏自动取 318、板图区 500px；1000×800 隐藏 AI 与右分隔条，仅左栏 200 + 分隔条 7 + 板图区 717，窄屏拖动 +40 生效；回到 1600 恢复 252 / 372。全过程控制台 `errors=[]`。
+  - 测试完成后关闭无头 Chrome，服务重启为 v0.3.29（`/api/health` 返回 `version: 0.3.29`）；`README.md`、`CHANGELOG.md` 同步更新并推送 GitHub。
+
 ## 2026-12-27 · v0.3.28 — 工程内多版图切换与工程级 AI 上下文
 
 - **需求背景**：用户希望工作台“不仅感知当前一块版图，而是感知整个工程”：以 `2027Z智能车（鲤鱼跃龙门）` 为例，工程内有多块 PCB，打开工程后「板图」工作区应列出全部版图并支持来回切换；AI 对话上下文也应按工程保留，而不是切一次板图就换一份上下文。

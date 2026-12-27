@@ -377,10 +377,84 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 /* ==========================================================================
    板图工作台
    ========================================================================== */
-.view-board.active { display: grid; grid-template-columns: 252px minmax(0, 1fr) 372px; height: 100%; }
+.view-board.active {
+  --board-side-w: 252px;
+  --board-ai-w: 372px;
+  display: grid;
+  grid-template-columns: var(--board-side-w) 7px minmax(0, 1fr) 7px var(--board-ai-w);
+  height: 100%;
+  min-height: 0;
+}
+
+/* v0.3.29 · 三栏拖拽分隔条（左栏 / 板图区 / AI 副驾） */
+.board-splitter {
+  position: relative;
+  z-index: 6;
+  align-self: stretch;
+  width: 7px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  background: linear-gradient(180deg, rgba(148, 163, 184, 0.045), rgba(148, 163, 184, 0.015));
+  transition: background 0.15s;
+  outline: none;
+}
+.board-splitter::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 1px;
+  background: rgba(148, 163, 184, 0.2);
+  transition: left 0.15s, width 0.15s, background 0.15s, box-shadow 0.15s;
+}
+.board-splitter-grip {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 4px;
+  height: 44px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.32);
+  transform: translate(-50%, -50%);
+  transition: height 0.16s, background 0.16s, box-shadow 0.16s, opacity 0.16s;
+  pointer-events: none;
+}
+.board-splitter:hover,
+.board-splitter:focus-visible,
+.board-splitter.dragging {
+  background: linear-gradient(180deg, rgba(255, 159, 67, 0.10), rgba(255, 159, 67, 0.02));
+}
+.board-splitter:hover::before,
+.board-splitter:focus-visible::before,
+.board-splitter.dragging::before {
+  left: 2px;
+  width: 3px;
+  background: rgba(255, 159, 67, 0.72);
+  box-shadow: 0 0 14px rgba(255, 159, 67, 0.35);
+}
+.board-splitter:hover .board-splitter-grip,
+.board-splitter:focus-visible .board-splitter-grip,
+.board-splitter.dragging .board-splitter-grip {
+  height: 62px;
+  background: #ffb86b;
+  box-shadow: 0 0 0 3px rgba(255, 159, 67, 0.14);
+}
+.board-splitter:focus-visible .board-splitter-grip {
+  outline: 1px solid rgba(255, 205, 150, 0.8);
+  outline-offset: 2px;
+}
+body.board-split-dragging,
+body.board-split-dragging * {
+  cursor: col-resize !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
 
 /* ---- 左侧上下文面板 ---- */
-.board-side { background: #0b1322; border-right: 1px solid var(--line); padding: 15px 13px 24px 15px; overflow-y: auto; min-height: 0; }
+.board-side { background: #0b1322; padding: 15px 13px 24px 15px; overflow-y: auto; min-height: 0; min-width: 0; }
 .side-block { margin-bottom: 18px; }
 .side-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 8px; padding: 0 2px; }
 .side-title { font: 700 10px var(--mono); letter-spacing: 1.5px; text-transform: uppercase; color: #6f809c; }
@@ -686,7 +760,7 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .insp-actions .btn.sm { height: 29px; padding: 0 9px; }
 
 /* ---- 右侧 AI 副驾 ---- */
-.ai-panel { display: flex; flex-direction: column; height: 100%; min-width: 0; overflow: hidden; background: linear-gradient(180deg, #0c1424, #0a111e); border-left: 1px solid var(--line); }
+.ai-panel { display: flex; flex-direction: column; height: 100%; min-width: 0; overflow: hidden; background: linear-gradient(180deg, #0c1424, #0a111e); }
 .ai-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 14px 11px; border-bottom: 1px solid var(--line); flex-shrink: 0; }
 .ai-head-main { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .ai-avatar { width: 36px; height: 36px; border-radius: 11px; display: grid; place-items: center; flex-shrink: 0; background: linear-gradient(140deg, rgba(255, 159, 67, 0.26), rgba(45, 212, 191, 0.16)); border: 1px solid rgba(255, 159, 67, 0.35); color: #ffd0a0; box-shadow: 0 0 22px rgba(255, 159, 67, 0.12); }
@@ -1095,7 +1169,7 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
    响应式适配
    ========================================================================== */
 @media (max-width: 1380px) {
-  .view-board.active { grid-template-columns: 232px minmax(0, 1fr) 344px; }
+  .view-board.active { --board-side-w: 232px; --board-ai-w: 344px; }
   .board-side { padding: 13px 11px 22px 12px; }
   .toolbar-note { display: none; }
   .brand { width: 186px; }
@@ -1107,7 +1181,7 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
   .view-scroll { padding: 20px 20px 34px; }
 }
 @media (max-width: 1200px) {
-  .view-board.active { grid-template-columns: 208px minmax(0, 1fr) 318px; }
+  .view-board.active { --board-side-w: 208px; --board-ai-w: 318px; }
   .status-pill { max-width: 150px; padding: 0 9px; }
   .status-pill-text { max-width: 112px; }
   .brand { width: 168px; }
@@ -1128,7 +1202,8 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
   .insp-net-label { display: none; }
 }
 @media (max-width: 1020px) {
-  .view-board.active { grid-template-columns: 200px minmax(0, 1fr); }
+  .view-board.active { --board-side-w: 200px; grid-template-columns: var(--board-side-w) 7px minmax(0, 1fr); }
+  .board-splitter--right { display: none; }
   .ai-panel { display: none; }
   .metrics-grid, .summary-row { grid-template-columns: 1fr 1fr; }
   .ov-grid-2 { grid-template-columns: 1fr; }

@@ -5634,7 +5634,9 @@ function constraintState() {
       renderSettings();
       if (!constraintState().loaded) loadConstraint().catch(() => {});
     } else if (view === 'board') {
+      applyBoardSplit();
       renderBoardSide(); renderObserveStage(); renderAiChrome();
+      requestAnimationFrame(applyBoardSplit);
       pollJlcSelection(true);
     }
   }
@@ -5650,9 +5652,211 @@ function constraintState() {
   }
 
   // ========================================================================
+  // 板图三栏拖拽分隔条（v0.3.29）
+  // ========================================================================
+  const BOARD_SPLIT_KEY = 'pcb_copilot_board_split';
+  const boardSplit = {
+    saved: { left: null, right: null },
+    drag: null,
+  };
+
+  function boardSplitDefaults() {
+    const w = window.innerWidth || document.documentElement.clientWidth || 1600;
+    if (w <= 1020) return { left: 200, right: 0, narrow: true };
+    if (w <= 1200) return { left: 208, right: 318, narrow: false };
+    if (w <= 1380) return { left: 232, right: 344, narrow: false };
+    return { left: 252, right: 372, narrow: false };
+  }
+
+  function loadBoardSplit() {
+    boardSplit.saved.left = null;
+    boardSplit.saved.right = null;
+    try {
+      const raw = JSON.parse(localStorage.getItem(BOARD_SPLIT_KEY) || 'null');
+      if (raw && typeof raw === 'object') {
+        const l = Number(raw.left);
+        const r = Number(raw.right);
+        if (Number.isFinite(l) && l > 0) boardSplit.saved.left = l;
+        if (Number.isFinite(r) && r > 0) boardSplit.saved.right = r;
+      }
+    } catch (e) { /* ignore */ }
+  }
+
+  function saveBoardSplit() {
+    try {
+      const data = {
+        left: boardSplit.saved.left == null ? null : Math.round(boardSplit.saved.left),
+        right: boardSplit.saved.right == null ? null : Math.round(boardSplit.saved.right),
+      };
+      if (data.left == null && data.right == null) localStorage.removeItem(BOARD_SPLIT_KEY);
+      else localStorage.setItem(BOARD_SPLIT_KEY, JSON.stringify(data));
+    } catch (e) { /* ignore */ }
+  }
+
+  function computeBoardSplitLayout() {
+    const view = $('#view-board');
+    if (!view || !view.classList.contains('active')) return null;
+    const total = view.getBoundingClientRect().width;
+    if (!total || total < 60) return null;
+    const def = boardSplitDefaults();
+    const gap = def.narrow ? 7 : 14;
+    if (def.narrow) {
+      const centerMin = Math.max(250, Math.min(total * 0.5, 420));
+      const leftMin = 160;
+      const leftMax = Math.max(leftMin, total - gap - centerMin);
+      const wanted = boardSplit.saved.left != null ? boardSplit.saved.left : def.left;
+      const left = clamp(wanted, leftMin, leftMax);
+      return { total, narrow: true, gap, centerMin, left, right: 0, leftMin, leftMax, rightMin: 0, rightMax: 0 };
+    }
+    const centerMin = Math.max(320, Math.min(520, total * 0.30));
+    const leftMin = 176;
+    const rightMin = 276;
+    const usable = total - gap;
+    const leftMax = Math.max(leftMin, usable - rightMin - centerMin);
+    const wantedLeft = boardSplit.saved.left != null ? boardSplit.saved.left : def.left;
+    const left = clamp(wantedLeft, leftMin, leftMax);
+    const rightMax = Math.max(rightMin, usable - left - centerMin);
+    const wantedRight = boardSplit.saved.right != null ? boardSplit.saved.right : def.right;
+    const right = clamp(wantedRight, rightMin, rightMax);
+    return { total, narrow: false, gap, centerMin, left, right, leftMin, leftMax, rightMin, rightMax };
+  }
+
+  function updateBoardSplitHandles(layout) {
+    const leftHandle = $('#boardSplitLeft');
+    const rightHandle = $('#boardSplitRight');
+    if (leftHandle && layout) {
+      leftHandle.setAttribute('aria-valuemin', String(Math.round(layout.leftMin)));
+      leftHandle.setAttribute('aria-valuemax', String(Math.round(layout.leftMax)));
+      leftHandle.setAttribute('aria-valuenow', String(Math.round(layout.left)));
+      leftHandle.setAttribute('aria-valuetext', `左侧面板 ${Math.round(layout.left)} 像素`);
+    }
+    if (rightHandle && layout && !layout.narrow) {
+      rightHandle.setAttribute('aria-valuemin', String(Math.round(layout.rightMin)));
+      rightHandle.setAttribute('aria-valuemax', String(Math.round(layout.rightMax)));
+      rightHandle.setAttribute('aria-valuenow', String(Math.round(layout.right)));
+      rightHandle.setAttribute('aria-valuetext', `AI 副驾 ${Math.round(layout.right)} 像素`);
+    }
+  }
+
+  function applyBoardSplit() {
+    const view = $('#view-board');
+    if (!view || !view.classList.contains('active')) return;
+    const layout = computeBoardSplitLayout();
+    if (!layout) return;
+    view.style.setProperty('--board-side-w', `${Math.round(layout.left)}px`);
+    if (layout.narrow) view.style.removeProperty('--board-ai-w');
+    else view.style.setProperty('--board-ai-w', `${Math.round(layout.right)}px`);
+    updateBoardSplitHandles(layout);
+  }
+
+  function startBoardSplitDrag(side, e) {
+    if (boardSplit.drag) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const layout = computeBoardSplitLayout();
+    if (!layout) return;
+    if (side === 'right' && layout.narrow) return;
+    boardSplit.drag = {
+      side,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      total: layout.total,
+      gap: layout.gap,
+      centerMin: layout.centerMin,
+      narrow: layout.narrow,
+      startLeft: layout.left,
+      startRight: layout.right,
+      leftMin: layout.leftMin,
+      rightMin: layout.rightMin,
+      moved: false,
+    };
+    const handle = side === 'left' ? $('#boardSplitLeft') : $('#boardSplitRight');
+    handle?.classList.add('dragging');
+    document.body.classList.add('board-split-dragging');
+    try { handle?.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    window.addEventListener('pointermove', onBoardSplitMove);
+    window.addEventListener('pointerup', endBoardSplitDrag);
+    window.addEventListener('pointercancel', endBoardSplitDrag);
+  }
+
+  function onBoardSplitMove(e) {
+    const drag = boardSplit.drag;
+    if (!drag) return;
+    if (drag.pointerId !== undefined && e.pointerId !== undefined && e.pointerId !== drag.pointerId) return;
+    const dx = e.clientX - drag.startX;
+    if (drag.side === 'left') {
+      const maxLeft = Math.max(drag.leftMin, drag.total - drag.gap - drag.startRight - drag.centerMin);
+      boardSplit.saved.left = Math.round(clamp(drag.startLeft + dx, drag.leftMin, maxLeft));
+    } else {
+      const maxRight = Math.max(drag.rightMin, drag.total - drag.gap - drag.startLeft - drag.centerMin);
+      boardSplit.saved.right = Math.round(clamp(drag.startRight - dx, drag.rightMin, maxRight));
+    }
+    drag.moved = true;
+    applyBoardSplit();
+  }
+
+  function endBoardSplitDrag(e) {
+    const drag = boardSplit.drag;
+    if (!drag) return;
+    if (e && drag.pointerId !== undefined && e.pointerId !== undefined && e.pointerId !== drag.pointerId) return;
+    const handle = drag.side === 'left' ? $('#boardSplitLeft') : $('#boardSplitRight');
+    try { if (drag.pointerId !== undefined) handle?.releasePointerCapture(drag.pointerId); } catch (err) { /* ignore */ }
+    handle?.classList.remove('dragging');
+    document.body.classList.remove('board-split-dragging');
+    window.removeEventListener('pointermove', onBoardSplitMove);
+    window.removeEventListener('pointerup', endBoardSplitDrag);
+    window.removeEventListener('pointercancel', endBoardSplitDrag);
+    boardSplit.drag = null;
+    if (drag.moved) saveBoardSplit();
+  }
+
+  function nudgeBoardSplit(side, delta) {
+    const layout = computeBoardSplitLayout();
+    if (!layout) return;
+    if (side === 'right' && layout.narrow) return;
+    if (side === 'left') {
+      const maxLeft = Math.max(layout.leftMin, layout.total - layout.gap - layout.right - layout.centerMin);
+      boardSplit.saved.left = Math.round(clamp(layout.left + delta, layout.leftMin, maxLeft));
+    } else {
+      const maxRight = Math.max(layout.rightMin, layout.total - layout.gap - layout.left - layout.centerMin);
+      boardSplit.saved.right = Math.round(clamp(layout.right - delta, layout.rightMin, maxRight));
+    }
+    applyBoardSplit();
+    saveBoardSplit();
+  }
+
+  function resetBoardSplit(side) {
+    const layout = computeBoardSplitLayout();
+    if (!layout) return;
+    if (side === 'right' && layout.narrow) return;
+    if (side === 'left') boardSplit.saved.left = null;
+    else boardSplit.saved.right = null;
+    applyBoardSplit();
+    saveBoardSplit();
+    toast(side === 'left' ? '已恢复左侧面板默认宽度' : '已恢复 AI 副驾默认宽度', 'info', 1800);
+  }
+
+  function initBoardSplitters() {
+    loadBoardSplit();
+    const handles = [['#boardSplitLeft', 'left'], ['#boardSplitRight', 'right']];
+    handles.forEach(([sel, side]) => {
+      const handle = $(sel);
+      if (!handle) return;
+      handle.addEventListener('pointerdown', (e) => startBoardSplitDrag(side, e));
+      handle.addEventListener('dblclick', (e) => { e.preventDefault(); resetBoardSplit(side); });
+      handle.addEventListener('keydown', (e) => {
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        e.preventDefault();
+        nudgeBoardSplit(side, e.key === 'ArrowRight' ? 16 : -16);
+      });
+    });
+    window.addEventListener('resize', () => { if (S.view === 'board') applyBoardSplit(); });
+  }
+
+  // ========================================================================
   // 事件绑定 / 启动
   // ========================================================================
   function bindGlobalEvents() {
+    initBoardSplitters();
     // 侧轨导航
     $$('#railNav .rail-item').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
     $('#btnSettings')?.addEventListener('click', () => openSettings('ai'));
